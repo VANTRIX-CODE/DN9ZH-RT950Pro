@@ -40,3 +40,44 @@ Automated setup, backup, build, and flash workflow for flashing the **Ferrite Fi
 
 > **Disclaimer ("As Is" / No Warranty):**  
 > This repository, all scripts, and the provided code are distributed **"as is" without any warranty of any kind**, express or implied. Modifying and flashing firmware is done entirely at your own risk. I assume **no responsibility or liability whatsoever** for bricked radios, lost calibration data, hardware damage, data loss, or any other consequences—nothing at all.
+
+## Quick Steps
+
+### Windows (PowerShell)
+
+1. **PowerShell öffnen:** Drücke `Win + X` und wähle **Terminal** oder **PowerShell**.
+2. **Skript herunterladen:**
+   ```powershell
+   Invoke-WebRequest -Uri "[https://raw.githubusercontent.com/VANTRIX-CODE/DN9ZH-RT950Pro/main/rt950_complete_setup_backup_flash-v4.ps1](https://raw.githubusercontent.com/VANTRIX-CODE/DN9ZH-RT950Pro/main/rt950_complete_setup_backup_flash-v4.ps1)" -OutFile ".\rt950_complete_setup_backup_flash-v4.ps1"
+   ```
+3. **Skript ausführen:**
+   ```powershell
+   Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
+   .\rt950_complete_setup_backup_flash-v4.ps1
+   ```
+4. **Zweiten Befehl ausführen (z. B. Bild konvertieren und flashen):**
+   ```powershell
+   .\rt950_complete_setup_backup_flash-v4.ps1 -ImagePath ".\bootscreen.png" -Flash
+   ```
+
+---
+
+### Linux (Bash)
+
+1. **Terminal öffnen** und in dein Arbeitsverzeichnis wechseln:
+   ```bash
+   cd ~ && mkdir -p rt950-work && cd rt950-work
+   ```
+2. **Skript herunterladen:**
+   ```bash
+   curl -fsSL "[https://raw.githubusercontent.com/VANTRIX-CODE/DN9ZH-RT950Pro/main/rt950_complete_setup_backup_flash.sh](https://raw.githubusercontent.com/VANTRIX-CODE/DN9ZH-RT950Pro/main/rt950_complete_setup_backup_flash.sh)" -o rt950_complete_setup_backup_flash.sh
+   ```
+3. **Skript ausführbar machen und ausführen:**
+   ```bash
+   chmod +x rt950_complete_setup_backup_flash.sh
+   ./rt950_complete_setup_backup_flash.sh
+   ```
+4. **Zweiten Befehl ausführen (z. B. Bild konvertieren und flashen):**
+   ```bash
+   ./rt950_complete_setup_backup_flash.sh --image ./bootscreen.png --flash
+   ```
