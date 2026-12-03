@@ -15,7 +15,7 @@ Vollautomatischer Setup-, Backup-, Build- und Flash-Workflow, um die **Ferrite F
 
 - **Direkt-Flash über Stock- oder Custom-Firmware:** Automatisiert den kompletten Übergang von der Werks- oder einer bestehenden Custom-Firmware auf Ferrite unter **Windows 11** und **Ubuntu**.
 - **Verlustfreie Vollbild-Grafik:** Speichert das per PackBits-RLE komprimierte 16-Bit-RGB565-Bild (`logo_rgb565.bin`) direkt im MCU-Haupt-Flash (bis zu 96 KB) und umgeht so das 32-KB-Limit der SPI-Partition `logo.bin`.
-- **Für frische Rechner (Linux & Windows):** Eigenständige Skripte (`rt950_complete_setup_backup_flash.sh` und `rt950_complete_setup_backup_flash-v4.ps1`) installieren automatisch Git, Python, Rust (`thumbv7em-none-eabihf`) und alle benötigten Pakete.
+- **Für frische Rechner (Linux & Windows):** Eigenständige Skripte (`rt950_complete_setup_backup_flash.sh` und `rt950_complete_setup_backup_flash.ps1`) installieren automatisch Git, Python, Rust (`thumbv7em-none-eabihf`) und alle benötigten Pakete.
 - **Verifiziertes Voll-Backup:** Liest vor dem Flashen den kompletten SPI-Flash (`radio_spi_backup.bin` inkl. Kalibrierungssektor `0xF000`) sowie den MCU-Marker (`marker.bin`) aus, konvertiert das Bild, kompiliert `ferrite-tx.ffw` und flasht das Gerät.
 
 👉 **Ausführliche Schritt-für-Schritt-Anleitung, Voraussetzungen und Troubleshooting:** **[`README_DE.md`](README_DE.md)**
@@ -31,7 +31,7 @@ Automated setup, backup, build, and flash workflow for flashing the **Ferrite Fi
 
 - **Direct Flash Over Stock or Custom Firmware:** Automates the complete migration from stock or an existing custom firmware to Ferrite on **Windows 11** and **Ubuntu**.
 - **Lossless Fullscreen Graphics:** Stores a PackBits-RLE compressed 16-bit RGB565 image (`logo_rgb565.bin`) directly in the MCU main flash (up to 96 KB), bypassing the 32 KB SPI `logo.bin` limit for pixel-accurate sharpness.
-- **Fresh-PC Ready (Linux & Windows):** Self-contained scripts (`rt950_complete_setup_backup_flash.sh` and `rt950_complete_setup_backup_flash-v4.ps1`) automatically install Git, Python, Rust (`thumbv7em-none-eabihf`), and required libraries.
+- **Fresh-PC Ready (Linux & Windows):** Self-contained scripts (`rt950_complete_setup_backup_flash.sh` and `rt950_complete_setup_backup_flash.ps1`) automatically install Git, Python, Rust (`thumbv7em-none-eabihf`), and required libraries.
 - **Verified Full Radio Backup:** Dumps and validates the complete SPI flash (`radio_spi_backup.bin`, incl. calibration sector `0xF000`) and MCU marker sector (`marker.bin`) before compiling and flashing `ferrite-tx.ffw`.
 
 👉 **Full step-by-step instructions, prerequisites, and troubleshooting:** **[`README_EN.md`](README_EN.md)**
