@@ -6,6 +6,8 @@ param(
     [string]$ImagePath = "",
     [string]$Mode = "",
     [string]$RepoUrl = $env:REPO_URL,
+    [string]$Revision = $env:FW_REVISION,
+    [string]$FirmwareAction = "",
     [string]$WorkDir = $(if ($env:WORK_DIR) { $env:WORK_DIR } else { Join-Path $env:USERPROFILE "ferrite-build" }),
     [string]$BackupRoot = $(if ($env:BACKUP_ROOT) { $env:BACKUP_ROOT } else { Join-Path $env:USERPROFILE "ferrite-backups" }),
     [string]$Port = $(if ($env:PORT) { $env:PORT } else { "auto" })
@@ -176,7 +178,7 @@ Write-Host "  Radtel RT-950 Pro - Windows Setup, Radio SPI Backup & RGB565 Flash
 Write-Host "==============================================================================" -ForegroundColor Green
 
 # ==============================================================================
-Write-Step 1 "Manual Input: Bootscreen Image, Scaling Mode & Git Repository"
+Write-Step 1 "Manual Input: Bootscreen Image, Scaling Mode & Firmware Source"
 # ==============================================================================
 if ([string]::IsNullOrWhiteSpace($ImagePath)) {
     $ImagePath = Read-Host "  Enter path to bootscreen image (PNG/JPG/JPEG/BMP)"
@@ -199,20 +201,71 @@ if ($Mode -notin @("fill", "fit")) {
     Stop-WithError "Invalid scaling mode '$Mode'. Must be 'fill' or 'fit'."
 }
 
-if ([string]::IsNullOrWhiteSpace($RepoUrl) -and (Test-Path (Join-Path $WorkDir ".git"))) {
-    $RepoUrl = (& git -C $WorkDir remote get-url origin 2>$null)
+$HasExistingRepo = Test-Path (Join-Path $WorkDir ".git")
+$UpdateFirmwareRepo = $true
+
+if ($HasExistingRepo) {
+    $ExistingUrl = (& git -C $WorkDir remote get-url origin 2>$null)
+    $ExistingRev = (& git -C $WorkDir describe --tags --always 2>$null)
+    if ([string]::IsNullOrWhiteSpace($ExistingRev)) {
+        $ExistingRev = (& git -C $WorkDir rev-parse --short HEAD 2>$null)
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($FirmwareAction)) {
+        $FwChoice = $FirmwareAction.Trim().ToLower()
+    } elseif (-not [string]::IsNullOrWhiteSpace($Revision) -or -not [string]::IsNullOrWhiteSpace($RepoUrl)) {
+        $FwChoice = "update"
+    } else {
+        Write-Host ""
+        Write-Host "  Existing Ferrite firmware repository found in: $WorkDir" -ForegroundColor Yellow
+        Write-Host "    URL      : $ExistingUrl"
+        Write-Host "    Revision : $ExistingRev"
+        Write-Host "    [1] Use existing local firmware (keep current revision, no download)"
+        Write-Host "    [2] Download / switch to another firmware revision or URL (keeps SPI backup & venv)"
+        $PromptChoice = Read-Host "  Choose option [1 or 2] (default: 1)"
+        if ($PromptChoice -eq "2") { $FwChoice = "update" } else { $FwChoice = "keep" }
+    }
+
+    if ($FwChoice -in @("1", "keep", "existing")) {
+        $UpdateFirmwareRepo = $false
+        $RepoUrl = $ExistingUrl
+    } else {
+        $UpdateFirmwareRepo = $true
+        if ([string]::IsNullOrWhiteSpace($RepoUrl)) {
+            $InputUrl = Read-Host "  Enter Ferrite Git repository URL (Enter to keep: $ExistingUrl)"
+            if ([string]::IsNullOrWhiteSpace($InputUrl)) {
+                $RepoUrl = $ExistingUrl
+            } else {
+                $RepoUrl = $InputUrl
+            }
+        }
+        if ([string]::IsNullOrWhiteSpace($Revision)) {
+            $Revision = Read-Host "  Enter target firmware revision / tag / branch / commit (Enter for latest default branch)"
+        }
+    }
+} else {
+    $UpdateFirmwareRepo = $true
+    if ([string]::IsNullOrWhiteSpace($RepoUrl)) {
+        $RepoUrl = Read-Host "  Enter Ferrite firmware Git repository URL"
+    }
+    if ([string]::IsNullOrWhiteSpace($Revision)) {
+        $Revision = Read-Host "  Enter target firmware revision / tag / branch / commit (Enter for default branch)"
+    }
 }
-if ([string]::IsNullOrWhiteSpace($RepoUrl)) {
-    $RepoUrl = Read-Host "  Enter Ferrite firmware Git repository URL"
-}
-$RepoUrl = $RepoUrl.Trim()
+
+$RepoUrl = "$RepoUrl".Trim()
+$Revision = "$Revision".Trim()
 if ([string]::IsNullOrWhiteSpace($RepoUrl)) {
     Stop-WithError "Git repository URL is required."
 }
 
 Write-Info "Bootscreen image : $ImageAbs"
 Write-Info "Scaling mode     : $Mode (240x320)"
+Write-Info "Firmware action  : $(if ($UpdateFirmwareRepo) { 'Download / update firmware source' } else { 'Use existing local firmware source' })"
 Write-Info "Git repository   : $RepoUrl"
+if (-not [string]::IsNullOrWhiteSpace($Revision)) {
+    Write-Info "Target revision  : $Revision"
+}
 Write-Info "Build directory  : $WorkDir"
 Write-Info "Backup directory : $BackupRoot"
 
@@ -285,21 +338,48 @@ Update-SessionPath
 Write-Info "Rust embedded build environment ready."
 
 # ==============================================================================
-Write-Step 4 "Downloading / Updating Ferrite Firmware Repository"
+Write-Step 4 "Preparing Ferrite Firmware Repository (Keep Existing or Fetch Revision)"
 # ==============================================================================
-if (Test-Path (Join-Path $WorkDir ".git")) {
-    Write-Info "Existing Git repository found in $WorkDir. Fetching and resetting to clean upstream state..."
-    Invoke-Checked $GitExe @("-C", $WorkDir, "fetch", "--progress", "origin") "Git fetch failed"
-    $Branch = (& $GitExe -C $WorkDir symbolic-ref --short HEAD 2>$null)
-    if ([string]::IsNullOrWhiteSpace($Branch)) { $Branch = "main" }
-    Invoke-Checked $GitExe @("-C", $WorkDir, "reset", "--hard", "origin/$Branch") "Git reset failed"
-    Invoke-Checked $GitExe @("-C", $WorkDir, "clean", "-fd") "Git clean failed"
+if (-not $UpdateFirmwareRepo -and (Test-Path (Join-Path $WorkDir ".git"))) {
+    Write-Info "Keeping existing local repository in $WorkDir without downloading..."
+    # Only reset tracked firmware source files so old bootscreen patches do not conflict, while keeping .venv and target cache intact
+    Invoke-Checked $GitExe @("-C", $WorkDir, "checkout", "--", "crates/ferrite-ui/src/logo.rs", "crates/ferrite-ui/src/boot.rs") "Failed to restore clean UI source files"
+} elseif (Test-Path (Join-Path $WorkDir ".git")) {
+    Write-Info "Updating existing Git repository in $WorkDir (preserving .venv and backups)..."
+    Invoke-Checked $GitExe @("-C", $WorkDir, "remote", "set-url", "origin", $RepoUrl) "Failed to update remote URL"
+    Invoke-Checked $GitExe @("-C", $WorkDir, "fetch", "--progress", "--tags", "--prune", "origin") "Git fetch failed"
+
+    if (-not [string]::IsNullOrWhiteSpace($Revision)) {
+        Write-Info "Checking out requested revision '$Revision'..."
+        & $GitExe -C $WorkDir rev-parse --verify "origin/$Revision" 2>$null | Out-Null
+        if ($LASTEXITCODE -eq 0) {
+            Invoke-Checked $GitExe @("-C", $WorkDir, "checkout", "-B", $Revision, "origin/$Revision") "Failed to checkout remote branch $Revision"
+        } else {
+            Invoke-Checked $GitExe @("-C", $WorkDir, "checkout", "--detach", $Revision) "Failed to checkout revision/tag/commit '$Revision'"
+        }
+    } else {
+        $RemoteHead = (& $GitExe -C $WorkDir symbolic-ref --short refs/remotes/origin/HEAD 2>$null)
+        if (-not [string]::IsNullOrWhiteSpace($RemoteHead)) {
+            $DefaultBranch = $RemoteHead -replace '^origin/', ''
+        } else {
+            $DefaultBranch = (& $GitExe -C $WorkDir symbolic-ref --short HEAD 2>$null)
+            if ([string]::IsNullOrWhiteSpace($DefaultBranch)) { $DefaultBranch = "main" }
+        }
+        Invoke-Checked $GitExe @("-C", $WorkDir, "checkout", "-B", $DefaultBranch, "origin/$DefaultBranch") "Failed to checkout $DefaultBranch"
+    }
+    Invoke-Checked $GitExe @("-C", $WorkDir, "reset", "--hard") "Git reset failed"
 } else {
     Write-Info "Cloning repository into $WorkDir..."
     Invoke-Checked $GitExe @("clone", "--progress", $RepoUrl, $WorkDir) "Git clone failed"
+    if (-not [string]::IsNullOrWhiteSpace($Revision)) {
+        Write-Info "Checking out requested revision '$Revision'..."
+        Invoke-Checked $GitExe @("-C", $WorkDir, "checkout", $Revision) "Failed to checkout revision '$Revision'"
+    }
 }
+
 $CommitHash = (& $GitExe -C $WorkDir rev-parse --short HEAD)
-Write-Info "Repository ready at commit $CommitHash."
+$TagDesc = (& $GitExe -C $WorkDir describe --tags --always 2>$null)
+Write-Info "Repository ready at $TagDesc ($CommitHash)."
 
 # ==============================================================================
 Write-Step 5 "Setting Up Isolated Python Virtual Environment (.venv)"
