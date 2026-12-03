@@ -41,43 +41,44 @@ Automated setup, backup, build, and flash workflow for flashing the **Ferrite Fi
 > **Disclaimer ("As Is" / No Warranty):**  
 > This repository, all scripts, and the provided code are distributed **"as is" without any warranty of any kind**, express or implied. Modifying and flashing firmware is done entirely at your own risk. I assume **no responsibility or liability whatsoever** for bricked radios, lost calibration data, hardware damage, data loss, or any other consequences—nothing at all.
 
+# Radtel RT-950 Pro – Custom Lossless RGB565 Bootscreen
+
+DE **Deutsche Dokumentation: README_DE.md** · GB **English Documentation: README_EN.md**
+
+<p align="center">
+  <img width="320" alt="RT-950 Pro Bootscreen" src="https://github.com/user-attachments/assets/bbb77bcc-3767-4eb7-b3e3-87f4c72096da" />
+</p>
+
+---
+
 ## Quick Steps
 
 ### Windows (PowerShell)
 
 1. **PowerShell öffnen:** Drücke `Win + X` und wähle **Terminal** oder **PowerShell**.
+   `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force`
+
 2. **Skript herunterladen:**
-   ```powershell
-   Invoke-WebRequest -Uri "[https://raw.githubusercontent.com/VANTRIX-CODE/DN9ZH-RT950Pro/main/rt950_complete_setup_backup_flash-v4.ps1](https://raw.githubusercontent.com/VANTRIX-CODE/DN9ZH-RT950Pro/main/rt950_complete_setup_backup_flash-v4.ps1)" -OutFile ".\rt950_complete_setup_backup_flash-v4.ps1"
-   ```
+   `Invoke-WebRequest -Uri "https://raw.githubusercontent.com/VANTRIX-CODE/DN9ZH-RT950Pro/main/rt950_complete_setup_backup_flash-v4.ps1" -OutFile ".\rt950_complete_setup_backup_flash-v4.ps1"`
+
 3. **Skript ausführen:**
-   ```powershell
-   Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
-   .\rt950_complete_setup_backup_flash-v4.ps1
-   ```
-4. **Zweiten Befehl ausführen (z. B. Bild konvertieren und flashen):**
-   ```powershell
-   .\rt950_complete_setup_backup_flash-v4.ps1 -ImagePath ".\bootscreen.png" -Flash
-   ```
+   `.\rt950_complete_setup_backup_flash-v4.ps1`
+
+4. **Zweiten Befehl ausführen:**
+   `.\rt950_complete_setup_backup_flash-v4.ps1 -ImagePath ".\bootscreen.png" -Flash`
 
 ---
 
 ### Linux (Bash)
 
-1. **Terminal öffnen** und in dein Arbeitsverzeichnis wechseln:
-   ```bash
-   cd ~ && mkdir -p rt950-work && cd rt950-work
-   ```
+1. **Terminal öffnen** und in das Arbeitsverzeichnis wechseln:
+   `cd ~ && mkdir -p rt950-work && cd rt950-work`
+
 2. **Skript herunterladen:**
-   ```bash
-   curl -fsSL "[https://raw.githubusercontent.com/VANTRIX-CODE/DN9ZH-RT950Pro/main/rt950_complete_setup_backup_flash.sh](https://raw.githubusercontent.com/VANTRIX-CODE/DN9ZH-RT950Pro/main/rt950_complete_setup_backup_flash.sh)" -o rt950_complete_setup_backup_flash.sh
-   ```
+   `curl -fsSL "https://raw.githubusercontent.com/VANTRIX-CODE/DN9ZH-RT950Pro/main/rt950_complete_setup_backup_flash.sh" -o rt950_complete_setup_backup_flash.sh`
+
 3. **Skript ausführbar machen und ausführen:**
-   ```bash
-   chmod +x rt950_complete_setup_backup_flash.sh
-   ./rt950_complete_setup_backup_flash.sh
-   ```
-4. **Zweiten Befehl ausführen (z. B. Bild konvertieren und flashen):**
-   ```bash
-   ./rt950_complete_setup_backup_flash.sh --image ./bootscreen.png --flash
-   ```
+   `chmod +x rt950_complete_setup_backup_flash.sh && ./rt950_complete_setup_backup_flash.sh`
+
+4. **Zweiten Befehl ausführen:**
+   `./rt950_complete_setup_backup_flash.sh --image ./bootscreen.png --flash`
