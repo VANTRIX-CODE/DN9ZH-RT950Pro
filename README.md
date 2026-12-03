@@ -4,8 +4,8 @@
 
 ---
 
-## Ein automatisierter Workflow, um die „Ferrite“-Firmware direkt über eine Stock- oder eine andere Custom-Firmware auf das Radtel RT-950 Pro zu flashen. Verfügbar für Windows 11 und Ubuntu.
-## An automated workflow to flash the "Ferrite" firmware onto the Radtel RT-950 Pro directly over a stock or another custom firmware. Available for Windows 11 and Ubuntu.
+## Ein automatisierter Workflow, um die „Ferrite“-Firmware mit einem Custom Boot Screen direkt über eine Stock- oder eine andere Custom-Firmware auf das Radtel RT-950 Pro zu flashen. Verfügbar für Windows 11 und Ubuntu.
+## An automated workflow to flash the "Ferrite" firmware witch a custom boot screen onto the Radtel RT-950 Pro directly over a stock or another custom firmware. Available for Windows 11 and Ubuntu.
 
 ---
 
