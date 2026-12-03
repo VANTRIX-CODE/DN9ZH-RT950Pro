@@ -1,7 +1,9 @@
 # Radtel RT-950 Pro – Custom Lossless RGB565 Bootscreen
 
 🇩🇪 **[Deutsche Dokumentation (`README_DE.md`)](README_DE.md)** · 🇬🇧 **[English Documentation (`README_EN.md`)](README_EN.md)**
-
+<p align="center">
+  <img width="320" alt="RT-950 Pro Bootscreen" src="https://github.com/user-attachments/assets/bbb77bcc-3767-4eb7-b3e3-87f4c72096da" />
+</p>
 ---
 
 ## Ein automatisierter Workflow, um die „Ferrite“-Firmware mit einem Custom Boot Screen direkt über eine Stock- oder eine andere Custom-Firmware auf das Radtel RT-950 Pro zu flashen. Verfügbar für Windows 11 und Ubuntu.
