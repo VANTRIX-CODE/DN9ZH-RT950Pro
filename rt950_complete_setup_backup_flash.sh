@@ -7,6 +7,8 @@ set -euo pipefail
 # ==============================================================================
 
 REPO_URL="${REPO_URL:-}"
+FW_REVISION="${FW_REVISION:-}"
+FW_ACTION="${FW_ACTION:-}"
 WORK_DIR="${WORK_DIR:-$HOME/ferrite-build}"
 BACKUP_ROOT="${BACKUP_ROOT:-$HOME/ferrite-backups}"
 PORT="${PORT:-auto}"
@@ -69,7 +71,7 @@ printf "  Radtel RT-950 Pro - Complete Setup, Radio SPI Backup & RGB565 Flasher\
 printf "==============================================================================\n"
 
 # ==============================================================================
-step 1 "Manual Input: Bootscreen Image, Scaling Mode & Git Repository"
+step 1 "Manual Input: Bootscreen Image, Scaling Mode & Firmware Source"
 # ==============================================================================
 IMAGE_INPUT="${1:-}"
 if [[ -z "$IMAGE_INPUT" ]]; then
@@ -94,17 +96,61 @@ if [[ -z "$MODE_INPUT" ]]; then
 fi
 [[ "$MODE_INPUT" == "fill" || "$MODE_INPUT" == "fit" ]] || die "Invalid mode '$MODE_INPUT'. Use 'fill' or 'fit'."
 
-if [[ -z "$REPO_URL" && -d "$WORK_DIR/.git" ]]; then
-    REPO_URL="$(git -C "$WORK_DIR" remote get-url origin 2>/dev/null || true)"
+UPDATE_FIRMWARE_REPO=true
+
+if [[ -d "$WORK_DIR/.git" ]]; then
+    EXISTING_URL="$(git -C "$WORK_DIR" remote get-url origin 2>/dev/null || true)"
+    EXISTING_REV="$(git -C "$WORK_DIR" describe --tags --always 2>/dev/null || git -C "$WORK_DIR" rev-parse --short HEAD 2>/dev/null || echo "unknown")"
+
+    if [[ -n "$FW_ACTION" ]]; then
+        FW_CHOICE="${FW_ACTION,,}"
+    else
+        printf "\n  Existing Ferrite firmware repository found in: %s\n" "$WORK_DIR"
+        printf "    URL      : %s\n" "$EXISTING_URL"
+        printf "    Revision : %s\n" "$EXISTING_REV"
+        printf "    [1] Use existing local firmware (keep current revision, no download)\n"
+        printf "    [2] Download / switch to another firmware revision or URL (keeps SPI backup & venv)\n"
+        read -rp "  Choose option [1 or 2] (default: 1): " PROMPT_CHOICE
+        if [[ "$PROMPT_CHOICE" == "2" ]]; then
+            FW_CHOICE="update"
+        else
+            FW_CHOICE="keep"
+        fi
+    fi
+
+    if [[ "$FW_CHOICE" == "1" || "$FW_CHOICE" == "keep" || "$FW_CHOICE" == "existing" ]]; then
+        UPDATE_FIRMWARE_REPO=false
+        REPO_URL="$EXISTING_URL"
+    else
+        UPDATE_FIRMWARE_REPO=true
+        DEFAULT_URL="${REPO_URL:-$EXISTING_URL}"
+        read -rp "  Enter Ferrite Git repository URL (Enter to keep: $DEFAULT_URL): " INPUT_URL
+        REPO_URL="${INPUT_URL:-$DEFAULT_URL}"
+        if [[ -z "$FW_REVISION" ]]; then
+            read -rp "  Enter target firmware revision / tag / branch / commit (Enter for latest default branch): " FW_REVISION
+        fi
+    fi
+else
+    UPDATE_FIRMWARE_REPO=true
+    if [[ -z "$REPO_URL" ]]; then
+        read -rp "  Enter Ferrite firmware Git repository URL: " REPO_URL
+    fi
+    if [[ -z "$FW_REVISION" ]]; then
+        read -rp "  Enter target firmware revision / tag / branch / commit (Enter for default branch): " FW_REVISION
+    fi
 fi
-if [[ -z "$REPO_URL" ]]; then
-    read -rp "  Enter Ferrite firmware Git repository URL: " REPO_URL
-fi
+
 [[ -n "$REPO_URL" ]] || die "Git repository URL is required."
 
 info "Bootscreen image : $IMAGE_ABS"
 info "Scaling mode     : $MODE_INPUT (240x320)"
+if [[ "$UPDATE_FIRMWARE_REPO" == true ]]; then
+    info "Firmware action  : Download / update firmware source"
+else
+    info "Firmware action  : Use existing local firmware source"
+fi
 info "Git repository   : $REPO_URL"
+[[ -n "$FW_REVISION" ]] && info "Target revision  : $FW_REVISION"
 info "Build directory  : $WORK_DIR"
 info "Backup directory : $BACKUP_ROOT"
 
@@ -154,19 +200,45 @@ rustup component add llvm-tools-preview || true
 info "Rust embedded environment ready."
 
 # ==============================================================================
-step 4 "Downloading / Updating Ferrite Firmware Repository"
+step 4 "Preparing Ferrite Firmware Repository (Keep Existing or Fetch Revision)"
 # ==============================================================================
-if [[ -d "$WORK_DIR/.git" ]]; then
-    info "Existing Git repository found in $WORK_DIR. Fetching and resetting to clean upstream state..."
-    git -C "$WORK_DIR" fetch --progress origin
-    DEFAULT_BRANCH="$(git -C "$WORK_DIR" symbolic-ref --short HEAD 2>/dev/null || echo "main")"
-    git -C "$WORK_DIR" reset --hard "origin/$DEFAULT_BRANCH"
-    git -C "$WORK_DIR" clean -fd
+if [[ "$UPDATE_FIRMWARE_REPO" == false && -d "$WORK_DIR/.git" ]]; then
+    info "Keeping existing local repository in $WORK_DIR without downloading..."
+    git -C "$WORK_DIR" checkout -- crates/ferrite-ui/src/logo.rs crates/ferrite-ui/src/boot.rs
+elif [[ -d "$WORK_DIR/.git" ]]; then
+    info "Updating existing Git repository in $WORK_DIR (preserving .venv and backups)..."
+    git -C "$WORK_DIR" remote set-url origin "$REPO_URL"
+    git -C "$WORK_DIR" fetch --progress --tags --prune origin
+
+    if [[ -n "$FW_REVISION" ]]; then
+        info "Checking out requested revision '$FW_REVISION'..."
+        if git -C "$WORK_DIR" rev-parse --verify "origin/$FW_REVISION" >/dev/null 2>&1; then
+            git -C "$WORK_DIR" checkout -B "$FW_REVISION" "origin/$FW_REVISION"
+        else
+            git -C "$WORK_DIR" checkout --detach "$FW_REVISION"
+        fi
+    else
+        REMOTE_HEAD="$(git -C "$WORK_DIR" symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null || true)"
+        if [[ -n "$REMOTE_HEAD" ]]; then
+            DEFAULT_BRANCH="${REMOTE_HEAD#origin/}"
+        else
+            DEFAULT_BRANCH="$(git -C "$WORK_DIR" symbolic-ref --short HEAD 2>/dev/null || echo "main")"
+        fi
+        git -C "$WORK_DIR" checkout -B "$DEFAULT_BRANCH" "origin/$DEFAULT_BRANCH"
+    fi
+    git -C "$WORK_DIR" reset --hard
 else
     info "Cloning repository into $WORK_DIR..."
     git clone --progress "$REPO_URL" "$WORK_DIR"
+    if [[ -n "$FW_REVISION" ]]; then
+        info "Checking out requested revision '$FW_REVISION'..."
+        git -C "$WORK_DIR" checkout "$FW_REVISION"
+    fi
 fi
-info "Repository ready at commit $(git -C "$WORK_DIR" rev-parse --short HEAD)."
+
+TAG_DESC="$(git -C "$WORK_DIR" describe --tags --always 2>/dev/null || true)"
+COMMIT_HASH="$(git -C "$WORK_DIR" rev-parse --short HEAD)"
+info "Repository ready at $TAG_DESC ($COMMIT_HASH)."
 
 # ==============================================================================
 step 5 "Setting Up Isolated Python Virtual Environment (.venv)"
