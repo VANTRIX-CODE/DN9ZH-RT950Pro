@@ -48,9 +48,9 @@ chmod +x ~/rt950_complete_setup_backup_flash.sh
 ### Option B: Windows 10 / 11 (PowerShell)
 ```powershell
 Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
-& "$env:USERPROFILE\Downloads\rt950_complete_setup_backup_flash-v4.ps1"
+& "$env:USERPROFILE\Downloads\rt950_complete_setup_backup_flash.ps1"
 ```
-*(Optional mit festem COM-Port: `& "$env:USERPROFILE\Downloads\rt950_complete_setup_backup_flash-v4.ps1" -Port COM3`)*
+*(Optional mit festem COM-Port: `& "$env:USERPROFILE\Downloads\rt950_complete_setup_backup_flash.ps1" -Port COM3`)*
 
 ---
 
