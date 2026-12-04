@@ -1,4 +1,5 @@
-# Radtel RT-950 Pro – Custom Lossless RGB565 Bootscreen
+# Radtel RT-950 Pro 
+    – Custom Lossless RGB565 Bootscreen
 
 🇩🇪 **[Deutsche Dokumentation (`README_DE.md`)](README_DE.md)** · 🇬🇧 **[English Documentation (`README_EN.md`)](README_EN.md)**
 <p align="center">
