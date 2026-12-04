@@ -854,7 +854,7 @@ old_frame = """pub fn frame(lcd: &mut impl Panel, b: &BootInfo, t: u32) {
 }"""
 
 new_frame = """pub fn frame(lcd: &mut impl Panel, b: &BootInfo, t: u32) {
-    if crate::logo::is_fullscreen() && crate::logo::boot_logo_enabled() {
+    if crate::logo::is_fullscreen() && b.owner.is_none() {
         return;
     }
     if !shows_card(b) {
@@ -866,14 +866,14 @@ old_paint = """    if let (Some(o), None) = (b.owner, failed) {
         return card(lcd, b, &o, done, n, full);
     }"""
 
-new_paint = """    if failed.is_none() && crate::logo::is_fullscreen() && crate::logo::boot_logo_enabled() {
+new_paint = """    if let (Some(o), None) = (b.owner, failed) {
+        return card(lcd, b, &o, done, n, full);
+    }
+    if failed.is_none() && crate::logo::is_fullscreen() {
         if full {
             crate::logo::draw_fullscreen(lcd);
         }
         return;
-    }
-    if let (Some(o), None) = (b.owner, failed) {
-        return card(lcd, b, &o, done, n, full);
     }"""
 
 assert old_frame in src and old_paint in src, "Expected hooks not found in boot.rs"
@@ -885,6 +885,37 @@ EOF
 info "Patching Vantrix Menu, Bootscreen Toggle, Locator HUD & Field Watch..."
 .venv/bin/python - << 'EOF'
 import pathlib, sys
+
+# --- 0. Patch crates/ferrite-app/src/settings.rs & persist.rs for persistent Vantrix settings ---
+smatches = [m for m in pathlib.Path("crates").rglob("settings.rs") if "ferrite-app" in m.parts]
+if smatches:
+    spath = smatches[0]
+    ssrc = spath.read_text(encoding="utf-8").replace("\r\n", "\n")
+    assert "pub air_freq: bool," in ssrc and "air_freq: false," in ssrc, "air_freq not found in settings.rs"
+    ssrc = ssrc.replace(
+        "pub air_freq: bool,",
+        "pub air_freq: bool,\n    pub vantrix_loc: bool,\n    pub vantrix_rly: bool,\n    pub vantrix_sm: bool,\n    pub vantrix_watch: bool,",
+        1,
+    ).replace(
+        "air_freq: false,",
+        "air_freq: false,\n        vantrix_loc: false,\n        vantrix_rly: false,\n        vantrix_sm: false,\n        vantrix_watch: false,",
+        1,
+    )
+    spath.write_text(ssrc, encoding="utf-8", newline="\n")
+    print("  -> settings.rs patched successfully (persistent Vantrix flags).")
+
+pmatches = [m for m in pathlib.Path("crates").rglob("persist.rs") if "ferrite-app" in m.parts]
+if pmatches:
+    ppath = pmatches[0]
+    psrc = ppath.read_text(encoding="utf-8").replace("\r\n", "\n")
+    assert "theme_color, air_freq });" in psrc, "persist! tail not found in persist.rs"
+    psrc = psrc.replace(
+        "theme_color, air_freq });",
+        "theme_color, air_freq, vantrix_loc, vantrix_rly, vantrix_sm, vantrix_watch });",
+        1,
+    )
+    ppath.write_text(psrc, encoding="utf-8", newline="\n")
+    print("  -> persist.rs patched successfully (persistent Vantrix flash layout).")
 
 # --- 1. Patch crates/ferrite-app/src/screens/qmenu.rs with the "Vantrix" Menu ---
 qmatches = [m for m in pathlib.Path("crates").rglob("qmenu.rs") if "screens" in m.parts]
@@ -929,6 +960,13 @@ pub(crate) fn vantrix_touch(now: u32) {
     VANTRIX_WARNED.store(false, Ordering::Relaxed);
 }
 
+pub(crate) fn vantrix_sync_from_set(set: &crate::settings::Settings) {
+    LOCATOR_HUD_ON.store(set.vantrix_loc, Ordering::Relaxed);
+    RELAY_INFO_ON.store(set.vantrix_rly, Ordering::Relaxed);
+    SMETER_DBM_ON.store(set.vantrix_sm, Ordering::Relaxed);
+    FIELD_WATCH_ON.store(set.vantrix_watch, Ordering::Relaxed);
+}
+
 pub(crate) fn vantrix_note_batt(mv: u16) {
     if mv > 0 {
         let prev = VANTRIX_BATT_MV.swap(mv, Ordering::Relaxed);
@@ -961,27 +999,27 @@ pub(crate) fn vantrix_close(app: &mut App) {
 fn vantrix_toggle_row(app: &mut App, row: u8) {
     match row {
         0 => {
-            let next = !ferrite_ui::logo::boot_logo_enabled();
-            ferrite_ui::logo::set_boot_logo_enabled(next);
+            app.set.boot_card = !app.set.boot_card;
+            ferrite_ui::logo::set_boot_logo_enabled(!app.set.boot_card);
         }
         1 => {
-            let next = !LOCATOR_HUD_ON.load(Ordering::Relaxed);
-            LOCATOR_HUD_ON.store(next, Ordering::Relaxed);
+            app.set.vantrix_loc = !app.set.vantrix_loc;
+            LOCATOR_HUD_ON.store(app.set.vantrix_loc, Ordering::Relaxed);
             app.place = super::home::PlaceCache::NONE;
         }
         2 => {
-            let next = !RELAY_INFO_ON.load(Ordering::Relaxed);
-            RELAY_INFO_ON.store(next, Ordering::Relaxed);
+            app.set.vantrix_rly = !app.set.vantrix_rly;
+            RELAY_INFO_ON.store(app.set.vantrix_rly, Ordering::Relaxed);
             app.place = super::home::PlaceCache::NONE;
         }
         3 => {
-            let next = !SMETER_DBM_ON.load(Ordering::Relaxed);
-            SMETER_DBM_ON.store(next, Ordering::Relaxed);
+            app.set.vantrix_sm = !app.set.vantrix_sm;
+            SMETER_DBM_ON.store(app.set.vantrix_sm, Ordering::Relaxed);
             app.place = super::home::PlaceCache::NONE;
         }
         4 => {
-            let next = !FIELD_WATCH_ON.load(Ordering::Relaxed);
-            FIELD_WATCH_ON.store(next, Ordering::Relaxed);
+            app.set.vantrix_watch = !app.set.vantrix_watch;
+            FIELD_WATCH_ON.store(app.set.vantrix_watch, Ordering::Relaxed);
             vantrix_touch(app.now);
         }
         _ => {}
@@ -1054,17 +1092,18 @@ pub(crate) fn vantrix_tick(app: &mut App) {
     }
 }
 
-fn vantrix_draw(_app: &mut App, lcd: &mut impl Panel) {
+fn vantrix_draw(app: &mut App, lcd: &mut impl Panel) {
     if !vantrix_is_open() || VANTRIX_DRAWN.load(Ordering::Relaxed) {
         return;
     }
     let (x, y, bw, bh) = V_BOX;
     let sel = VANTRIX_SEL.load(Ordering::Relaxed) as usize;
-    let boot_rgb = ferrite_ui::logo::boot_logo_enabled();
-    let loc_on = LOCATOR_HUD_ON.load(Ordering::Relaxed);
-    let rly_on = RELAY_INFO_ON.load(Ordering::Relaxed);
-    let sm_on = SMETER_DBM_ON.load(Ordering::Relaxed);
-    let watch_on = FIELD_WATCH_ON.load(Ordering::Relaxed);
+    vantrix_sync_from_set(&app.set);
+    let boot_rgb = !app.set.boot_card;
+    let loc_on = app.set.vantrix_loc;
+    let rly_on = app.set.vantrix_rly;
+    let sm_on = app.set.vantrix_sm;
+    let watch_on = app.set.vantrix_watch;
 
     let mv = VANTRIX_BATT_MV.load(Ordering::Relaxed);
     let mut batt_buf = Buf::<8>::new();
@@ -1176,7 +1215,7 @@ if mmatches:
     if "self.note_device(dev);" in msrc:
         msrc = msrc.replace(
             "self.note_device(dev);",
-            "self.note_device(dev);\n        qmenu::vantrix_note_batt(dev.battery_mv);",
+            "self.note_device(dev);\n        qmenu::vantrix_sync_from_set(&self.set);\n        qmenu::vantrix_note_batt(dev.battery_mv);",
             1,
         )
         mpath.write_text(msrc, encoding="utf-8", newline="\n")
