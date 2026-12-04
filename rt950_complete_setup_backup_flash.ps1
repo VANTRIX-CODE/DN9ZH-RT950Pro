@@ -14,7 +14,14 @@ param(
     [string]$FirmwareAction = "",
     [string]$WorkDir = $(if ($env:WORK_DIR) { $env:WORK_DIR } else { Join-Path $env:USERPROFILE "ferrite-build" }),
     [string]$BackupRoot = $(if ($env:BACKUP_ROOT) { $env:BACKUP_ROOT } else { Join-Path $env:USERPROFILE "ferrite-backups" }),
-    [string]$Port = $(if ($env:PORT) { $env:PORT } else { "auto" })
+    [string]$Port = $(if ($env:PORT) { $env:PORT } else { "auto" }),
+    [switch]$BuildOnly,
+    [switch]$FlashOnly,
+    [switch]$RestoreBackup,
+    [string]$ExportChannels = "",
+    [string]$ImportChannels = "",
+    [switch]$DryRun,
+    [switch]$ReleaseZip
 )
 
 # Use 'Continue' globally so native tools (git, rustup, pip) writing progress to stderr do not abort in PS 5.1
@@ -181,6 +188,71 @@ Write-Host "====================================================================
 Write-Host "  Vantrix-HamPack950 (RT-950 Pro) - Setup, Backup, Vantrix Menu & Flasher" -ForegroundColor Green
 Write-Host "  Author: Vantrix (DN9ZH) Heiko Zschenderlein" -ForegroundColor Green
 Write-Host "==============================================================================" -ForegroundColor Green
+
+# ==============================================================================
+# Comfort Workflow Handlers: Restore Backup, Channel Clone Export/Import, Build/Flash Only
+# ==============================================================================
+New-Item -ItemType Directory -Force -Path $BackupRoot, $SessionBackupDir -ErrorAction SilentlyContinue | Out-Null
+$ProfilePath = Join-Path $BackupRoot "vantrix_profile.json"
+if (Test-Path $ProfilePath) {
+    try {
+        $SavedProf = Get-Content $ProfilePath -Raw | ConvertFrom-Json
+        if ([string]::IsNullOrWhiteSpace($ImagePath) -and $SavedProf.last_image -and (Test-Path $SavedProf.last_image)) {
+            $ImagePath = $SavedProf.last_image
+        }
+        if ([string]::IsNullOrWhiteSpace($Mode) -and $SavedProf.last_mode) {
+            $Mode = $SavedProf.last_mode
+        }
+        if ([string]::IsNullOrWhiteSpace($Port) -and $SavedProf.last_port) {
+            $Port = $SavedProf.last_port
+        }
+    } catch {}
+}
+
+Update-SessionPath
+$GitExe = Find-RealExe "git"
+$SysPython = Find-RealExe "python"
+$GitBash = @(
+    "C:\Program Files\Git\bin\bash.exe",
+    "C:\Program Files (x86)\Git\bin\bash.exe",
+    (Join-Path $env:LOCALAPPDATA "Programs\Git\bin\bash.exe")
+) | Where-Object { Test-Path $_ } | Select-Object -First 1
+$VenvScripts = Join-Path $WorkDir ".venv\Scripts"
+$VenvPython = Join-Path $VenvScripts "python.exe"
+$ActivePy = if (Test-Path $VenvPython) { $VenvPython } elseif ($SysPython) { $SysPython } else { "" }
+
+if ($RestoreBackup) {
+    Write-Step 6 "Restoring Verified SPI Flash Backup to RT-950 Pro"
+    if (-not (Test-ValidSpiBackup $CanonicalSpiBackup)) {
+        Stop-WithError "No verified SPI backup found at $CanonicalSpiBackup"
+    }
+    if ([string]::IsNullOrWhiteSpace($ActivePy)) { Stop-WithError "Python not available for restore." }
+    Write-EmbeddedFile -OutPath (Join-Path $WorkDir "tools\dump_radio_backup.py") -Tag "DUMP_PY"
+    $ResolvedPort = Resolve-RadioComPort -PyExe $ActivePy -RequestedPort $Port
+    Invoke-Checked $ActivePy @("tools\spirestore.py", $ResolvedPort, $CanonicalSpiBackup, "--progress") "SPI backup restore failed"
+    Write-Info "SPI backup restored successfully from $CanonicalSpiBackup."
+    exit 0
+}
+
+if (-not [string]::IsNullOrWhiteSpace($ExportChannels)) {
+    Write-Step 6 "Exporting Extended Channel & Zone Bundle from RT-950 Pro"
+    if ([string]::IsNullOrWhiteSpace($ActivePy)) { Stop-WithError "Python not available for channel export." }
+    Write-EmbeddedFile -OutPath (Join-Path $WorkDir "tools\vantrix_clone.py") -Tag "VANTRIX_CLONE_PY"
+    $ResolvedPort = Resolve-RadioComPort -PyExe $ActivePy -RequestedPort $Port
+    Invoke-Checked $ActivePy @("tools\vantrix_clone.py", $ResolvedPort, "--export", $ExportChannels) "Extended channel/zone export failed"
+    exit 0
+}
+
+if (-not [string]::IsNullOrWhiteSpace($ImportChannels)) {
+    Write-Step 6 "Cloning Extended Channel & Zone Bundle to RT-950 Pro"
+    if ([string]::IsNullOrWhiteSpace($ActivePy)) { Stop-WithError "Python not available for channel import." }
+    Write-EmbeddedFile -OutPath (Join-Path $WorkDir "tools\vantrix_clone.py") -Tag "VANTRIX_CLONE_PY"
+    $ResolvedPort = Resolve-RadioComPort -PyExe $ActivePy -RequestedPort $Port
+    $ImportArgs = @("tools\vantrix_clone.py", $ResolvedPort, "--import", $ImportChannels)
+    if ($DryRun) { $ImportArgs += "--dry" }
+    Invoke-Checked $ActivePy $ImportArgs "Extended channel/zone clone failed"
+    exit 0
+}
 
 # ==============================================================================
 Write-Step 1 "Manual Input: Bootscreen Image, Scaling Mode & Firmware Source"
@@ -477,6 +549,10 @@ Write-EmbeddedFile -OutPath (Join-Path $WorkDir "tools\mk_bootscreen.py") -Tag "
 
 Invoke-Checked $VenvPython @("tools\mk_bootscreen.py", $ImageAbs, $Mode) "Bootscreen RGB565 conversion failed"
 Copy-Item "crates\ferrite-ui\src\logo_rgb565.bin" (Join-Path $SessionBackupDir "logo_rgb565.bin") -Force -ErrorAction Stop
+$PreviewPng = Join-Path $SessionBackupDir "bootscreen_preview.png"
+& $VenvPython -c "from PIL import Image, ImageOps; im=Image.open(r'$ImageAbs').convert('RGB'); im=(ImageOps.pad(im,(240,320),color=(0,0,0)) if '$Mode'=='fit' else ImageOps.fit(im,(240,320))); im.save(r'$PreviewPng')" 2>$null
+$ProfObj = @{ last_image = $ImageAbs; last_mode = $Mode; last_port = $Port; updated = (Get-Date -Format "o") }
+$ProfObj | ConvertTo-Json | Set-Content -Path $ProfilePath -Encoding UTF8
 
 # ==============================================================================
 Write-Step 8 "Patching UI Code & Compiling Custom Firmware (ferrite-tx.ffw)"
@@ -492,6 +568,7 @@ Remove-Item $TempPatchPy -Force -ErrorAction SilentlyContinue
 
 Write-Info "Patching Vantrix Menu, Bootscreen Toggle, Locator HUD & Field Watch..."
 $TempVantrixPy = Join-Path $WorkDir "tools\_patch_vantrix.py"
+Write-EmbeddedFile -OutPath (Join-Path $WorkDir "tools\vantrix_clone.py") -Tag "VANTRIX_CLONE_PY"
 Write-EmbeddedFile -OutPath $TempVantrixPy -Tag "PATCH_VANTRIX_PY"
 Invoke-Checked $VenvPython @($TempVantrixPy) "Failed to patch Vantrix Menu"
 Remove-Item $TempVantrixPy -Force -ErrorAction SilentlyContinue
@@ -504,8 +581,20 @@ if (-not (Test-Path "target\ferrite-tx.ffw")) {
 }
 Copy-Item "target\ferrite-tx.ffw" (Join-Path $SessionBackupDir "ferrite-tx-$Timestamp.ffw") -Force -ErrorAction Stop
 Write-Info "Firmware compiled and archived in $SessionBackupDir."
+if ($ReleaseZip) {
+    $DistDir = Join-Path $WorkDir "dist"
+    New-Item -ItemType Directory -Force -Path $DistDir | Out-Null
+    $ZipPath = Join-Path $DistDir "Vantrix-HamPack950-$Timestamp.zip"
+    Compress-Archive -Path "target\ferrite-tx.ffw", $PreviewPng -DestinationPath $ZipPath -Force
+    Write-Info "Created release bundle: $ZipPath"
+}
+if ($BuildOnly) {
+    Write-Info "--BuildOnly set: skipping flash step."
+    exit 0
+}
 
 # ==============================================================================
+if ($FlashOnly -and -not (Test-Path "target\ferrite-tx.ffw")) { Stop-WithError "--FlashOnly set, but target\ferrite-tx.ffw does not exist." }
 Write-Step 9 "Flashing Custom Firmware with Verified SPI Backup"
 # ==============================================================================
 Get-Process | Where-Object { $_.ProcessName -match "ferrite" } | Stop-Process -Force -ErrorAction SilentlyContinue
@@ -815,6 +904,186 @@ if __name__ == "__main__":
     main()
 ### END_DUMP_PY ###
 
+### BEGIN_VANTRIX_CLONE_PY ###
+#!/usr/bin/env python3
+import argparse, datetime, json, os, re, sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import ferrite_link as fl  # noqa: E402
+
+
+def parse_dump_lines(dump_text):
+    zones = []
+    channels = []
+    other = []
+    for raw in dump_text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        m_z = re.match(r"^zone\s+(\d+)\s+(.*)$", line)
+        m_c = re.match(r"^ch\s+(\d+)\s+(.*)$", line)
+        if m_z:
+            zones.append({"index": int(m_z.group(1)), "cmd": line, "args": m_z.group(2)})
+        elif m_c:
+            channels.append({"index": int(m_c.group(1)), "cmd": line, "args": m_c.group(2)})
+        else:
+            other.append(line)
+    return zones, channels, other
+
+
+def read_extended_from_radio(port):
+    r = fl.Radio(port)
+    info = {
+        "build": getattr(r, "build", "unknown"),
+        "port": getattr(r, "port", port),
+    }
+    raw_dump = r.cmd("dump")
+    zones, channels, other = parse_dump_lines(raw_dump)
+    extra_sections = {}
+    for cmd_name in ("info", "set", "pos", "wp", "quick"):
+        try:
+            out = r.cmd(cmd_name).strip()
+            if out and "unknown" not in out.lower() and "no such" not in out.lower():
+                extra_sections[cmd_name] = out
+        except Exception:
+            pass
+
+    payload = {
+        "format": "vantrix-hampack950-ext-v1",
+        "exported_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "radio": info,
+        "counts": {"zones": len(zones), "channels": len(channels)},
+        "zones": zones,
+        "channels": channels,
+        "other_dump_lines": other,
+        "raw_dump": raw_dump,
+        "extended_sections": extra_sections,
+    }
+    return payload
+
+
+def write_extended_bundle(payload, out_path):
+    out_abs = os.path.abspath(out_path)
+    os.makedirs(os.path.dirname(out_abs) or ".", exist_ok=True)
+    if out_abs.lower().endswith(".json"):
+        json_path = out_abs
+        dump_path = os.path.splitext(out_abs)[0] + ".dump"
+    else:
+        dump_path = out_abs
+        json_path = os.path.splitext(out_abs)[0] + ".vxclone.json"
+
+    with open(json_path, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(payload, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+
+    with open(dump_path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(f"# Vantrix-HamPack950 Extended Channel/Zone Export ({payload['exported_at']})\n")
+        f.write(f"# Radio build: {payload['radio'].get('build', 'unknown')} | Zones: {payload['counts']['zones']} | Channels: {payload['counts']['channels']}\n")
+        for z in payload["zones"]:
+            f.write(z["cmd"] + "\n")
+        for c in payload["channels"]:
+            f.write(c["cmd"] + "\n")
+        for sec_name, sec_txt in payload.get("extended_sections", {}).items():
+            f.write(f"# --- section: {sec_name} ---\n")
+            for ln in sec_txt.splitlines():
+                f.write("# " + ln + "\n")
+
+    return json_path, dump_path
+
+
+def load_lines_from_file(in_path):
+    ext = os.path.splitext(in_path)[1].lower()
+    if ext == ".json":
+        with open(in_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        lines = []
+        for z in data.get("zones", []):
+            if isinstance(z, dict) and z.get("cmd"):
+                lines.append(z["cmd"].strip())
+            elif isinstance(z, str):
+                lines.append(z.strip())
+        for c in data.get("channels", []):
+            if isinstance(c, dict) and c.get("cmd"):
+                lines.append(c["cmd"].strip())
+            elif isinstance(c, str):
+                lines.append(c.strip())
+        if not lines and data.get("raw_dump"):
+            for raw in data["raw_dump"].splitlines():
+                s = raw.strip()
+                if s and not s.startswith("#") and re.match(r"^(ch|zone)\s+\d+\s+", s):
+                    lines.append(s)
+        return lines, data
+    else:
+        lines = []
+        with open(in_path, "r", encoding="utf-8", errors="replace") as f:
+            for raw in f:
+                s = raw.strip()
+                if s and not s.startswith("#"):
+                    lines.append(s)
+        return lines, None
+
+
+def import_to_radio(port, in_path, dry_run=False):
+    want, meta = load_lines_from_file(in_path)
+    if not want:
+        raise RuntimeError(f"No valid zone/channel commands found in {in_path}")
+
+    r = fl.Radio(port)
+    print(f"  -> Connected to radio build: {getattr(r, 'build', 'unknown')} on {getattr(r, 'port', port)}")
+    if meta and meta.get("format"):
+        print(f"  -> Extended bundle format: {meta['format']} (exported {meta.get('exported_at', 'n/a')})")
+
+    nums = {(m.group(1), int(m.group(2))) for l in want if (m := re.match(r"^(ch|zone)\s+(\d+)\s+", l))}
+    have = [l.strip() for l in r.cmd("dump").splitlines() if re.match(r"^(ch|zone)\s+\d+\s+", l.strip())]
+    extra = [l for l in have if (m := re.match(r"^(ch|zone)\s+(\d+)\s+", l)) and (m.group(1), int(m.group(2))) not in nums]
+    if extra:
+        print(f"  -> Existing entries on radio not in bundle ({len(extra)}, preserved as-is):")
+        for l in extra[:10]:
+            print("       ", l)
+        if len(extra) > 10:
+            print(f"        ... (+{len(extra) - 10} more)")
+
+    if dry_run:
+        print(f"  -> Dry-run check passed: {len(want)} zone/channel lines ready to clone.")
+        return
+
+    for i, cmd_line in enumerate(want, 1):
+        out = r.cmd(cmd_line).strip()
+        low = out.lower()
+        if "invalid" in low or "can't" in low or "no such" in low or low.startswith("err"):
+            raise RuntimeError(f"Line {i} refused by radio: {cmd_line} -> {out}")
+        print(f"\r  -> Cloning progress: {i}/{len(want)}", end="", flush=True)
+    print(f"\n  -> Successfully cloned {len(want)} zone/channel entries.")
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Vantrix-HamPack950 Extended Channel & Zone Exporter / Cloner")
+    ap.add_argument("port")
+    ap.add_argument("--export", dest="export_path", default="")
+    ap.add_argument("--import", dest="import_path", default="")
+    ap.add_argument("--dry", action="store_true")
+    args = ap.parse_args()
+
+    if args.export_path:
+        payload = read_extended_from_radio(args.port)
+        jpath, dpath = write_extended_bundle(payload, args.export_path)
+        print(f"  -> Exported Extended JSON bundle : {jpath}")
+        print(f"  -> Exported channel/zone dump  : {dpath}")
+        print(f"  -> Total zones={payload['counts']['zones']}, channels={payload['counts']['channels']}")
+        return
+
+    if args.import_path:
+        import_to_radio(args.port, args.import_path, dry_run=args.dry)
+        return
+
+    ap.print_help()
+    sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
+### END_VANTRIX_CLONE_PY ###
+
 ### BEGIN_MK_BOOTSCREEN_PY ###
 #!/usr/bin/env python3
 import struct, sys
@@ -1119,15 +1388,15 @@ if smatches:
     assert "pub air_freq: bool," in ssrc and "air_freq: false," in ssrc, "air_freq not found in settings.rs"
     ssrc = ssrc.replace(
         "pub air_freq: bool,",
-        "pub air_freq: bool,\n    pub vantrix_loc: bool,\n    pub vantrix_rly: bool,\n    pub vantrix_sm: bool,\n    pub vantrix_watch: bool,",
+        "pub air_freq: bool,\n    pub vantrix_loc: bool,\n    pub vantrix_rly: bool,\n    pub vantrix_sm: bool,\n    pub vantrix_watch: u8,\n    pub vantrix_emcom: bool,",
         1,
     ).replace(
         "air_freq: false,",
-        "air_freq: false,\n        vantrix_loc: false,\n        vantrix_rly: false,\n        vantrix_sm: false,\n        vantrix_watch: false,",
+        "air_freq: false,\n        vantrix_loc: false,\n        vantrix_rly: false,\n        vantrix_sm: false,\n        vantrix_watch: 0,\n        vantrix_emcom: false,",
         1,
     )
     spath.write_text(ssrc, encoding="utf-8", newline="\n")
-    print("  -> settings.rs patched successfully (persistent Vantrix flags).")
+    print("  -> settings.rs patched successfully (persistent Vantrix field settings).")
 
 pmatches = [m for m in pathlib.Path("crates").rglob("persist.rs") if "ferrite-app" in m.parts]
 if pmatches:
@@ -1136,13 +1405,13 @@ if pmatches:
     assert "theme_color, air_freq });" in psrc, "persist! tail not found in persist.rs"
     psrc = psrc.replace(
         "theme_color, air_freq });",
-        "theme_color, air_freq, vantrix_loc, vantrix_rly, vantrix_sm, vantrix_watch });",
+        "theme_color, air_freq, vantrix_loc, vantrix_rly, vantrix_sm, vantrix_watch, vantrix_emcom });",
         1,
     )
     ppath.write_text(psrc, encoding="utf-8", newline="\n")
     print("  -> persist.rs patched successfully (persistent Vantrix flash layout).")
 
-# --- 1. Patch crates/ferrite-app/src/screens/qmenu.rs with the "Vantrix" Menu ---
+# --- 1. Patch crates/ferrite-app/src/screens/qmenu.rs with the extended "Vantrix" Menu ---
 qmatches = [m for m in pathlib.Path("crates").rglob("qmenu.rs") if "screens" in m.parts]
 if not qmatches:
     print("  -> screens/qmenu.rs not found, skipping Vantrix menu.")
@@ -1153,7 +1422,7 @@ qsrc = qpath.read_text(encoding="utf-8").replace("\r\n", "\n")
 
 vantrix_qmenu_addon = """
 // ==============================================================================
-// Vantrix-HamPack950 Custom Field & Utility Menu (Author: Vantrix DN9ZH)
+// Vantrix-HamPack950 Extended Field, EMCOM & Utility Menu (Vantrix DN9ZH)
 // ==============================================================================
 use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU8, Ordering};
 
@@ -1163,18 +1432,20 @@ static VANTRIX_SEL: AtomicU8 = AtomicU8::new(0);
 static VANTRIX_LAST_MS: AtomicU32 = AtomicU32::new(0);
 static VANTRIX_WATCH_MS: AtomicU32 = AtomicU32::new(0);
 static VANTRIX_WARNED: AtomicBool = AtomicBool::new(false);
+static VANTRIX_LOWV_WARNED: AtomicBool = AtomicBool::new(false);
 static VANTRIX_BATT_MV: AtomicU16 = AtomicU16::new(0);
+static VANTRIX_REV_ON: AtomicBool = AtomicBool::new(false);
 
 pub(crate) static LOCATOR_HUD_ON: AtomicBool = AtomicBool::new(false);
 pub(crate) static RELAY_INFO_ON: AtomicBool = AtomicBool::new(false);
 pub(crate) static SMETER_DBM_ON: AtomicBool = AtomicBool::new(false);
-pub(crate) static FIELD_WATCH_ON: AtomicBool = AtomicBool::new(false);
+pub(crate) static FIELD_WATCH_MODE: AtomicU8 = AtomicU8::new(0);
+pub(crate) static EMCOM_MODE_ON: AtomicBool = AtomicBool::new(false);
 
-const V_BOX: (i32, i32, i32, i32) = (18, 72, 204, 168);
-const V_ROWS: usize = 6;
-const V_ROW_H: i32 = 21;
-const V_IDLE_MS: u32 = 8000;
-const V_WATCH_TIMEOUT_MS: u32 = 15 * 60 * 1000; // 15 min inactivity check-in
+const V_BOX: (i32, i32, i32, i32) = (16, 62, 208, 188);
+const V_ROWS: usize = 8;
+const V_ROW_H: i32 = 19;
+const V_IDLE_MS: u32 = 9000;
 
 pub(crate) fn vantrix_is_open() -> bool {
     VANTRIX_OPEN.load(Ordering::Relaxed)
@@ -1185,11 +1456,21 @@ pub(crate) fn vantrix_touch(now: u32) {
     VANTRIX_WARNED.store(false, Ordering::Relaxed);
 }
 
+fn vantrix_watch_timeout_ms(mode: u8) -> Option<u32> {
+    match mode {
+        1 => Some(15 * 60 * 1000),
+        2 => Some(30 * 60 * 1000),
+        3 => Some(60 * 60 * 1000),
+        _ => None,
+    }
+}
+
 pub(crate) fn vantrix_sync_from_set(set: &crate::settings::Settings) {
     LOCATOR_HUD_ON.store(set.vantrix_loc, Ordering::Relaxed);
     RELAY_INFO_ON.store(set.vantrix_rly, Ordering::Relaxed);
     SMETER_DBM_ON.store(set.vantrix_sm, Ordering::Relaxed);
-    FIELD_WATCH_ON.store(set.vantrix_watch, Ordering::Relaxed);
+    FIELD_WATCH_MODE.store(set.vantrix_watch, Ordering::Relaxed);
+    EMCOM_MODE_ON.store(set.vantrix_emcom, Ordering::Relaxed);
 }
 
 pub(crate) fn vantrix_note_batt(mv: u16) {
@@ -1243,9 +1524,38 @@ fn vantrix_toggle_row(app: &mut App, row: u8) {
             app.place = super::home::PlaceCache::NONE;
         }
         4 => {
-            app.set.vantrix_watch = !app.set.vantrix_watch;
-            FIELD_WATCH_ON.store(app.set.vantrix_watch, Ordering::Relaxed);
+            let next_mode = (app.set.vantrix_watch + 1) % 4;
+            app.set.vantrix_watch = next_mode;
+            FIELD_WATCH_MODE.store(next_mode, Ordering::Relaxed);
             vantrix_touch(app.now);
+        }
+        5 => {
+            let next_emcom = !app.set.vantrix_emcom;
+            app.set.vantrix_emcom = next_emcom;
+            EMCOM_MODE_ON.store(next_emcom, Ordering::Relaxed);
+            if next_emcom {
+                let s = app.active as usize;
+                if s < app.slots.len() {
+                    app.slots[s].cfg.power = 2;
+                }
+                if app.set.vantrix_watch == 0 {
+                    app.set.vantrix_watch = 1;
+                    FIELD_WATCH_MODE.store(1, Ordering::Relaxed);
+                }
+                vantrix_touch(app.now);
+                app.show_toast(b"EMCOM 1-Tap", b"HIGH PWR + Watch", false);
+            } else {
+                app.show_toast(b"EMCOM", b"Normal Field Mode", false);
+            }
+        }
+        6 => {
+            let next_rev = !VANTRIX_REV_ON.load(Ordering::Relaxed);
+            VANTRIX_REV_ON.store(next_rev, Ordering::Relaxed);
+            let s = app.active as usize;
+            if s < app.slots.len() {
+                app.slots[s].cfg.reverse = next_rev;
+            }
+            app.place = super::home::PlaceCache::NONE;
         }
         _ => {}
     }
@@ -1307,13 +1617,19 @@ pub(crate) fn vantrix_tick(app: &mut App) {
             vantrix_close(app);
         }
     }
-    if FIELD_WATCH_ON.load(Ordering::Relaxed) {
+    if let Some(timeout_ms) = vantrix_watch_timeout_ms(FIELD_WATCH_MODE.load(Ordering::Relaxed)) {
         let start = VANTRIX_WATCH_MS.load(Ordering::Relaxed);
         if start == 0 {
             VANTRIX_WATCH_MS.store(app.now, Ordering::Relaxed);
-        } else if app.now.wrapping_sub(start) >= V_WATCH_TIMEOUT_MS && !VANTRIX_WARNED.swap(true, Ordering::Relaxed) {
-            app.show_toast(b"Vantrix Watch", b"15m Check-In!", false);
+        } else if app.now.wrapping_sub(start) >= timeout_ms && !VANTRIX_WARNED.swap(true, Ordering::Relaxed) {
+            app.show_toast(b"Vantrix Watch", b"Check-In Due!", false);
         }
+    }
+    let mv = VANTRIX_BATT_MV.load(Ordering::Relaxed);
+    if mv > 0 && mv < 6800 && !VANTRIX_LOWV_WARNED.swap(true, Ordering::Relaxed) {
+        app.show_toast(b"Batt Low", b"< 6.80V Field Alert", false);
+    } else if mv >= 6950 {
+        VANTRIX_LOWV_WARNED.store(false, Ordering::Relaxed);
     }
 }
 
@@ -1328,7 +1644,14 @@ fn vantrix_draw(app: &mut App, lcd: &mut impl Panel) {
     let loc_on = app.set.vantrix_loc;
     let rly_on = app.set.vantrix_rly;
     let sm_on = app.set.vantrix_sm;
-    let watch_on = app.set.vantrix_watch;
+    let watch_val: &[u8] = match app.set.vantrix_watch {
+        1 => b"15m",
+        2 => b"30m",
+        3 => b"60m",
+        _ => b"OFF",
+    };
+    let emcom_on = app.set.vantrix_emcom;
+    let rev_on = VANTRIX_REV_ON.load(Ordering::Relaxed);
 
     let mv = VANTRIX_BATT_MV.load(Ordering::Relaxed);
     let mut batt_buf = Buf::<8>::new();
@@ -1349,20 +1672,21 @@ fn vantrix_draw(app: &mut App, lcd: &mut impl Panel) {
         (b"Locator HUD", if loc_on { b"ON" } else { b"OFF" }, if loc_on { GREEN } else { SUB }),
         (b"Relay Info", if rly_on { b"ON" } else { b"OFF" }, if rly_on { GREEN } else { SUB }),
         (b"S-Meter dBm", if sm_on { b"ON" } else { b"OFF" }, if sm_on { GREEN } else { SUB }),
-        (b"Field Watch", if watch_on { b"15m" } else { b"OFF" }, if watch_on { GREEN } else { SUB }),
-        (b"Battery", batt_buf.as_bytes(), AMBER),
+        (b"Field Watch", watch_val, if app.set.vantrix_watch != 0 { GREEN } else { SUB }),
+        (b"EMCOM 1-Tap", if emcom_on { b"ACTIVE" } else { b"OFF" }, if emcom_on { RED } else { SUB }),
+        (b"Reverse", if rev_on { b"ON" } else { b"OFF" }, if rev_on { GREEN } else { SUB }),
+        (b"Battery", batt_buf.as_bytes(), if mv > 0 && mv < 6800 { RED } else { AMBER }),
     ];
 
     canvas::banded_over(lcd, x, y, bw, bh, |b| {
         b.fill_r(x, y, bw, bh, 4, BLUE);
         b.fill_r(x + 1, y + 1, bw - 2, bh - 2, 3, TOAST);
-        // Header bar: [ Vantrix   DN9ZH ] right-aligned together
-        b.fill(x + 2, y + 2, bw - 4, 22, FOCUS);
-        b.fill(x + 2, y + 24, bw - 4, 1, BLUE);
-        w::field(b, x + 8, bw - 16, y + 2, y + 24, y + 17, b"Vantrix   DN9ZH", const { &w::st(&UI_12B, BLUE, FOCUS, Align::Right) });
+        b.fill(x + 2, y + 2, bw - 4, 21, FOCUS);
+        b.fill(x + 2, y + 23, bw - 4, 1, BLUE);
+        w::field(b, x + 8, bw - 16, y + 2, y + 23, y + 16, b"Vantrix   DN9ZH", const { &w::st(&UI_12B, BLUE, FOCUS, Align::Right) });
 
         for (i, (name, val, fg)) in items.iter().enumerate() {
-            let ry = y + 28 + (i as i32) * V_ROW_H;
+            let ry = y + 26 + (i as i32) * V_ROW_H;
             let active = i == sel;
             let row_bg = if active { AMBER } else { TOAST };
             let name_fg = if active { BLUE_FG } else { TEXT };
@@ -1370,16 +1694,15 @@ fn vantrix_draw(app: &mut App, lcd: &mut impl Panel) {
             if active {
                 b.fill(x + 3, ry, bw - 6, V_ROW_H, row_bg);
             }
-            let base = ry + 15;
+            let base = ry + 14;
             w::field(b, x + 10, 118, ry, ry + V_ROW_H, base, name, &w::st(&UI_12B, name_fg, row_bg, Align::Left));
-            w::field(b, x + bw - 66, 56, ry, ry + V_ROW_H, base, val, &w::st(&UI_12B, val_fg, row_bg, Align::Right));
+            w::field(b, x + bw - 68, 58, ry, ry + V_ROW_H, base, val, &w::st(&UI_12B, val_fg, row_bg, Align::Right));
         }
     });
     VANTRIX_DRAWN.store(true, Ordering::Relaxed);
 }
 """
 
-# Hook Vantrix menu into qmenu's lifecycle functions
 assert "pub(crate) fn expire(app: &mut App) {" in qsrc
 qsrc = qsrc.replace(
     "pub(crate) fn expire(app: &mut App) {",
@@ -1423,16 +1746,15 @@ qsrc = qsrc.replace(
     1,
 )
 
-# Insert addon before #[cfg(test)] or at end of file
 if "#[cfg(test)]" in qsrc:
     qsrc = qsrc.replace("#[cfg(test)]", vantrix_qmenu_addon + "\n#[cfg(test)]", 1)
 else:
     qsrc = qsrc + "\n" + vantrix_qmenu_addon
 
 qpath.write_text(qsrc, encoding="utf-8", newline="\n")
-print("  -> screens/qmenu.rs patched successfully (Vantrix Menu).")
+print("  -> screens/qmenu.rs patched successfully (8-row Vantrix Field Menu).")
 
-# --- 1b. Patch crates/ferrite-app/src/screens/mod.rs so battery_mv updates on every frame ---
+# --- 1b. Patch crates/ferrite-app/src/screens/mod.rs ---
 mmatches = [m for m in pathlib.Path("crates").rglob("mod.rs") if "screens" in m.parts]
 if mmatches:
     mpath = mmatches[0]
@@ -1444,7 +1766,7 @@ if mmatches:
             1,
         )
         mpath.write_text(msrc, encoding="utf-8", newline="\n")
-        print("  -> screens/mod.rs patched successfully (live battery_mv).")
+        print("  -> screens/mod.rs patched successfully.")
 
 # --- 2. Patch crates/ferrite-app/src/screens/home.rs ---
 hmatches = [m for m in pathlib.Path("crates").rglob("home.rs") if "screens" in m.parts]
@@ -1573,21 +1895,13 @@ new_place_fn = """pub(crate) fn place(app: &mut App, s: u8, live: &LiveAll, stor
         app.place = PlaceCache { key, m, deg, has: p.is_some() };
     }
     let mut out = Buf::<12>::new();
-    let lv = &live.slots[s as usize];
-    if vantrix_smeter_on() && lv.squelch_open && s == app.active {
-        let s_unit = (((lv.rssi + 127).max(0) as u16) / 6).min(9);
-        if lv.rssi > -73 {
-            let over = ((lv.rssi + 73).max(0) as u16).min(60);
-            let _ = uwrite!(out, "S9+{} {}dB", over, lv.rssi);
-        } else {
-            let _ = uwrite!(out, "S{} {}dBm", s_unit, lv.rssi);
-        }
-        return out;
-    }
-    if vantrix_relay_on() && s == app.active {
+    let show_rly = vantrix_relay_on() && s == app.active;
+    let show_loc = vantrix_hud_on() && got.is_some() && s == app.active;
+
+    if show_rly {
         let cfg = app.slots[s as usize].cfg();
         if cfg.split {
-            out.push(b"SPLIT ");
+            out.push(b"SPL");
         } else if cfg.offset != 0 {
             let khz = cfg.offset / 100;
             let sign = if khz > 0 { b"+" as &[u8] } else { b"-" };
@@ -1599,30 +1913,49 @@ new_place_fn = """pub(crate) fn place(app: &mut App, s: u8, live: &LiveAll, stor
                 let _ = uwrite!(out, "{}k", ak);
             }
         } else {
-            out.push(b"SIMP");
+            out.push(b"SMP");
         }
         if cfg.tx_tone != 0 {
             let _ = uwrite!(out, " T{}", cfg.tx_tone / 10);
         }
-        return out;
     }
-    if vantrix_hud_on() && got.is_some() {
+
+    if show_loc {
         if let Some(here) = super::zones::here(store) {
             let g = super::lists::grid(here);
-            out.push(&g);
-            if let Some((_, deg)) = got.and_then(|x| x.1) {
+            let gb = g.as_bytes();
+            let loc_slice = &gb[..gb.len().min(4)];
+            if !out.is_empty() {
                 out.push(b" ");
-                out.push(super::lists::compass_name(deg).as_bytes());
             }
-            return out;
+            out.push(loc_slice);
         }
+    }
+
+    if !out.is_empty() {
+        return out;
     }
     place_buf(got.and_then(|g| g.1), app.set.units)
 }"""
 
 old_draw_card = """fn draw_card(app: &mut App, lcd: &mut canvas::Band, cx: &Cx<impl ChannelStore>, s: u8) {"""
 new_draw_card = """fn draw_card(app: &mut App, lcd: &mut canvas::Band, cx: &Cx<impl ChannelStore>, s: u8) {
-    super::qmenu::vantrix_note_batt(cx.dev.battery_mv);"""
+    super::qmenu::vantrix_note_batt(cx.dev.battery_mv);
+    if vantrix_smeter_on() && s == app.active {
+        let lv = &cx.live.slots[s as usize];
+        if lv.squelch_open {
+            let mut sm_buf = Buf::<16>::new();
+            let s_unit = (((lv.rssi + 127).max(0) as u16) / 6).min(9);
+            if lv.rssi > -73 {
+                let over = ((lv.rssi + 73).max(0) as u16).min(60);
+                let _ = uwrite!(sm_buf, "S9+{} {}dB", over, lv.rssi);
+            } else {
+                let _ = uwrite!(sm_buf, "S{} {}dBm", s_unit, lv.rssi);
+            }
+            let sy = card_top(s) + 2;
+            w::field(lcd, 12, 110, sy, sy + 14, sy + 11, sm_buf.as_bytes(), &w::st(&UI_12B, AMBER, BG, Align::Left));
+        }
+    }"""
 
 old_digit = """            (Key::Digit(d), Long) => super::nav::hold_digit(app, d, store),"""
 new_digit = """            (Key::Digit(0), Long) => super::qmenu::vantrix_open(app),
@@ -1636,6 +1969,6 @@ hsrc = (
     .replace(old_draw_card, new_draw_card, 1)
 )
 hpath.write_text(hsrc, encoding="utf-8", newline="\n")
-print("  -> screens/home.rs patched successfully (Vantrix Menu, Relay Info, S-Meter & Battery).")
+print("  -> screens/home.rs patched successfully.")
 ### END_PATCH_VANTRIX_PY ###
 #>
