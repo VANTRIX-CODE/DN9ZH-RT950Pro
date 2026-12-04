@@ -1,6 +1,7 @@
 # Radtel RT-950 Pro 
-    – Custom Lossless RGB565 Bootscreen
-
+– Custom Lossless RGB565 Bootscreen
+- toggleable Maidenhead locator & target bearing HUD
+  
 🇩🇪 **[Deutsche Dokumentation (`README_DE.md`)](README_DE.md)** · 🇬🇧 **[English Documentation (`README_EN.md`)](README_EN.md)**
 <p align="center">
   <img width="320" alt="RT-950 Pro Bootscreen" src="https://github.com/user-attachments/assets/bbb77bcc-3767-4eb7-b3e3-87f4c72096da" />
