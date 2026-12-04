@@ -1311,72 +1311,51 @@ fn vantrix_draw(app: &mut App, lcd: &mut impl Panel) {
 assert "pub(crate) fn expire(app: &mut App) {" in qsrc
 qsrc = qsrc.replace(
     "pub(crate) fn expire(app: &mut App) {",
-    "pub(crate) fn expire(app: &mut App) {
-    vantrix_tick(app);",
+    "pub(crate) fn expire(app: &mut App) {\n    vantrix_tick(app);",
     1,
 )
 assert "pub(crate) fn key_down(app: &mut App, key: Key) -> bool {" in qsrc
 qsrc = qsrc.replace(
-    "pub(crate) fn key_down(app: &mut App, key: Key) -> bool {
-    let Some(q) = app.qmenu.as_mut() else { return false };",
-    "pub(crate) fn key_down(app: &mut App, key: Key) -> bool {
-    if vantrix_key_down(app, key) { return true; }
-    let Some(q) = app.qmenu.as_mut() else { return false };",
+    "pub(crate) fn key_down(app: &mut App, key: Key) -> bool {\n    let Some(q) = app.qmenu.as_mut() else { return false };",
+    "pub(crate) fn key_down(app: &mut App, key: Key) -> bool {\n    if vantrix_key_down(app, key) { return true; }\n    let Some(q) = app.qmenu.as_mut() else { return false };",
     1,
 )
 assert "pub(crate) fn knob(app: &mut App, d: i32) -> bool {" in qsrc
 qsrc = qsrc.replace(
-    "pub(crate) fn knob(app: &mut App, d: i32) -> bool {
-    let Some(q) = app.qmenu.as_mut() else { return false };",
-    "pub(crate) fn knob(app: &mut App, d: i32) -> bool {
-    if vantrix_knob(app, d) { return true; }
-    let Some(q) = app.qmenu.as_mut() else { return false };",
+    "pub(crate) fn knob(app: &mut App, d: i32) -> bool {\n    let Some(q) = app.qmenu.as_mut() else { return false };",
+    "pub(crate) fn knob(app: &mut App, d: i32) -> bool {\n    if vantrix_knob(app, d) { return true; }\n    let Some(q) = app.qmenu.as_mut() else { return false };",
     1,
 )
 assert "pub(crate) fn draw(app: &mut App, lcd: &mut impl Panel) {" in qsrc
 qsrc = qsrc.replace(
-    "pub(crate) fn draw(app: &mut App, lcd: &mut impl Panel) {
-    let Some(mut q) = app.qmenu else { return };",
-    "pub(crate) fn draw(app: &mut App, lcd: &mut impl Panel) {
-    if vantrix_is_open() { vantrix_draw(app, lcd); return; }
-    let Some(mut q) = app.qmenu else { return };",
+    "pub(crate) fn draw(app: &mut App, lcd: &mut impl Panel) {\n    let Some(mut q) = app.qmenu else { return };",
+    "pub(crate) fn draw(app: &mut App, lcd: &mut impl Panel) {\n    if vantrix_is_open() { vantrix_draw(app, lcd); return; }\n    let Some(mut q) = app.qmenu else { return };",
     1,
 )
 assert "pub(crate) fn unseen(app: &mut App) {" in qsrc
 qsrc = qsrc.replace(
     "pub(crate) fn unseen(app: &mut App) {",
-    "pub(crate) fn unseen(app: &mut App) {
-    VANTRIX_DRAWN.store(false, Ordering::Relaxed);",
+    "pub(crate) fn unseen(app: &mut App) {\n    VANTRIX_DRAWN.store(false, Ordering::Relaxed);",
     1,
 )
-assert "pub(crate) fn frozen(app: &App) -> bool {
-    app.qmenu.is_some()
-}" in qsrc
+assert "pub(crate) fn frozen(app: &App) -> bool {\n    app.qmenu.is_some()\n}" in qsrc
 qsrc = qsrc.replace(
-    "pub(crate) fn frozen(app: &App) -> bool {
-    app.qmenu.is_some()
-}",
-    "pub(crate) fn frozen(app: &App) -> bool {
-    app.qmenu.is_some() || vantrix_is_open()
-}",
+    "pub(crate) fn frozen(app: &App) -> bool {\n    app.qmenu.is_some()\n}",
+    "pub(crate) fn frozen(app: &App) -> bool {\n    app.qmenu.is_some() || vantrix_is_open()\n}",
     1,
 )
 assert "let (x, y, bw, bh) = BOX;" in qsrc
 qsrc = qsrc.replace(
-    "    let (x, y, bw, bh) = BOX;
-    if super::home::uncover(app, lcd, BOX) {",
-    "    let (x, y, bw, bh) = if app.qmenu.is_some() { BOX } else { V_BOX };
-    if super::home::uncover(app, lcd, (x, y, bw, bh)) {",
+    "    let (x, y, bw, bh) = BOX;\n    if super::home::uncover(app, lcd, BOX) {",
+    "    let (x, y, bw, bh) = if app.qmenu.is_some() { BOX } else { V_BOX };\n    if super::home::uncover(app, lcd, (x, y, bw, bh)) {",
     1,
 )
 
 # Insert addon before #[cfg(test)] or at end of file
 if "#[cfg(test)]" in qsrc:
-    qsrc = qsrc.replace("#[cfg(test)]", vantrix_qmenu_addon + "
-#[cfg(test)]", 1)
+    qsrc = qsrc.replace("#[cfg(test)]", vantrix_qmenu_addon + "\n#[cfg(test)]", 1)
 else:
-    qsrc = qsrc + "
-" + vantrix_qmenu_addon
+    qsrc = qsrc + "\n" + vantrix_qmenu_addon
 
 qpath.write_text(qsrc, encoding="utf-8", newline="\n")
 print("  -> screens/qmenu.rs patched successfully (Vantrix Menu).")
