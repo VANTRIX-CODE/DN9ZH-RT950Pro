@@ -1,6 +1,10 @@
 ﻿<#
 .SYNOPSIS
-    Radtel RT-950 Pro - Complete Fresh-Windows Setup, SPI Backup, RGB565 Build & Flash
+    Vantrix-HamPack950 (Radtel RT-950 Pro) - Custom RGB565 Bootscreen, Vantrix Field Menu & Flasher
+.AUTHOR
+    Vantrix (DN9ZH) Heiko Zschenderlein
+.LINK
+    https://github.com/VANTRIX-CODE/DN9ZH-RT950Pro
 #>
 param(
     [string]$ImagePath = "",
@@ -174,7 +178,8 @@ function Test-ValidSpiBackup {
 }
 
 Write-Host "==============================================================================" -ForegroundColor Green
-Write-Host "  Radtel RT-950 Pro - Windows Setup, Radio SPI Backup & RGB565 Flasher" -ForegroundColor Green
+Write-Host "  Vantrix-HamPack950 (RT-950 Pro) - Setup, Backup, Vantrix Menu & Flasher" -ForegroundColor Green
+Write-Host "  Author: Vantrix (DN9ZH) Heiko Zschenderlein" -ForegroundColor Green
 Write-Host "==============================================================================" -ForegroundColor Green
 
 # ==============================================================================
@@ -343,7 +348,7 @@ Write-Step 4 "Preparing Ferrite Firmware Repository (Keep Existing or Fetch Revi
 if (-not $UpdateFirmwareRepo -and (Test-Path (Join-Path $WorkDir ".git"))) {
     Write-Info "Keeping existing local repository in $WorkDir without downloading..."
     # Only reset tracked firmware source files so old bootscreen patches do not conflict, while keeping .venv and target cache intact
-    Invoke-Checked $GitExe @("-C", $WorkDir, "checkout", "--", "crates/ferrite-ui/src/logo.rs", "crates/ferrite-ui/src/boot.rs", "crates/ferrite-app/src/screens/home.rs") "Failed to restore clean UI source files"
+    Invoke-Checked $GitExe @("-C", $WorkDir, "checkout", "--", "crates/ferrite-ui/src/logo.rs", "crates/ferrite-ui/src/boot.rs", "crates/ferrite-app/src/screens/home.rs", "crates/ferrite-app/src/screens/qmenu.rs") "Failed to restore clean UI source files"
 } elseif (Test-Path (Join-Path $WorkDir ".git")) {
     Write-Info "Updating existing Git repository in $WorkDir (preserving .venv and backups)..."
     Invoke-Checked $GitExe @("-C", $WorkDir, "remote", "set-url", "origin", $RepoUrl) "Failed to update remote URL"
@@ -412,6 +417,7 @@ New-Item -ItemType Directory -Force -Path $BackupRoot, $SessionBackupDir -ErrorA
 Copy-Item "crates\ferrite-ui\src\logo.rs" (Join-Path $SessionBackupDir "logo.rs.orig") -Force -ErrorAction Stop
 Copy-Item "crates\ferrite-ui\src\boot.rs" (Join-Path $SessionBackupDir "boot.rs.orig") -Force -ErrorAction Stop
 Copy-Item "crates\ferrite-app\src\screens\home.rs" (Join-Path $SessionBackupDir "home.rs.orig") -Force -ErrorAction SilentlyContinue
+Copy-Item "crates\ferrite-app\src\screens\qmenu.rs" (Join-Path $SessionBackupDir "qmenu.rs.orig") -Force -ErrorAction SilentlyContinue
 
 Write-EmbeddedFile -OutPath (Join-Path $WorkDir "tools\dump_radio_backup.py") -Tag "DUMP_PY"
 
@@ -484,11 +490,11 @@ Write-EmbeddedFile -OutPath $TempPatchPy -Tag "PATCH_BOOT_PY"
 Invoke-Checked $VenvPython @($TempPatchPy) "Failed to patch boot.rs"
 Remove-Item $TempPatchPy -Force -ErrorAction SilentlyContinue
 
-Write-Info "Patching crates/ferrite-app/src/screens/home.rs (Toggleable Locator & Bearing HUD)..."
-$TempLocPy = Join-Path $WorkDir "tools\_patch_locator.py"
-Write-EmbeddedFile -OutPath $TempLocPy -Tag "PATCH_LOCATOR_PY"
-Invoke-Checked $VenvPython @($TempLocPy) "Failed to patch screens/home.rs"
-Remove-Item $TempLocPy -Force -ErrorAction SilentlyContinue
+Write-Info "Patching Vantrix Menu, Bootscreen Toggle, Locator HUD & Field Watch..."
+$TempVantrixPy = Join-Path $WorkDir "tools\_patch_vantrix.py"
+Write-EmbeddedFile -OutPath $TempVantrixPy -Tag "PATCH_VANTRIX_PY"
+Invoke-Checked $VenvPython @($TempVantrixPy) "Failed to patch Vantrix Menu"
+Remove-Item $TempVantrixPy -Force -ErrorAction SilentlyContinue
 
 Write-Info "Compiling Rust firmware and packaging target/ferrite-tx.ffw..."
 Invoke-GitBashBuild -GitBashExe $GitBash -VenvScriptsWin $VenvScripts -TargetArg "tx" -ErrorMessage "Firmware compilation failed"
@@ -924,6 +930,16 @@ pub fn present() -> bool {
     (cfg!(not(target_os = "none")) && !part::has_reader()) || part::ok(&part::LOGO)
 }
 
+static BOOT_LOGO_ENABLED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(true);
+
+pub fn boot_logo_enabled() -> bool {
+    BOOT_LOGO_ENABLED.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn set_boot_logo_enabled(on: bool) {
+    BOOT_LOGO_ENABLED.store(on, core::sync::atomic::Ordering::Relaxed);
+}
+
 pub fn is_fullscreen() -> bool {
     FULLSCREEN_RGB565.len() >= 8 && &FULLSCREEN_RGB565[0..4] == b"RGB5"
 }
@@ -1063,7 +1079,7 @@ old_frame = """pub fn frame(lcd: &mut impl Panel, b: &BootInfo, t: u32) {
 }"""
 
 new_frame = """pub fn frame(lcd: &mut impl Panel, b: &BootInfo, t: u32) {
-    if crate::logo::is_fullscreen() {
+    if crate::logo::is_fullscreen() && crate::logo::boot_logo_enabled() {
         return;
     }
     if !shows_card(b) {
@@ -1075,7 +1091,7 @@ old_paint = """    if let (Some(o), None) = (b.owner, failed) {
         return card(lcd, b, &o, done, n, full);
     }"""
 
-new_paint = """    if failed.is_none() && crate::logo::is_fullscreen() {
+new_paint = """    if failed.is_none() && crate::logo::is_fullscreen() && crate::logo::boot_logo_enabled() {
         if full {
             crate::logo::draw_fullscreen(lcd);
         }
@@ -1092,35 +1108,290 @@ with open(path, "w", encoding="utf-8", newline="\n") as f:
 print("  -> boot.rs patched successfully.")
 ### END_PATCH_BOOT_PY ###
 
-### BEGIN_PATCH_LOCATOR_PY ###
+### BEGIN_PATCH_VANTRIX_PY ###
 import pathlib, sys
 
-matches = [m for m in pathlib.Path("crates").rglob("home.rs") if "screens" in m.parts]
-if not matches:
-    print("  -> screens/home.rs not found, skipping Locator HUD.")
+# --- 1. Patch crates/ferrite-app/src/screens/qmenu.rs with the "Vantrix" Menu ---
+qmatches = [m for m in pathlib.Path("crates").rglob("qmenu.rs") if "screens" in m.parts]
+if not qmatches:
+    print("  -> screens/qmenu.rs not found, skipping Vantrix menu.")
     sys.exit(0)
 
-path = matches[0]
-src = path.read_text(encoding="utf-8").replace("\r\n", "\n")
+qpath = qmatches[0]
+qsrc = qpath.read_text(encoding="utf-8").replace("\r\n", "\n")
 
-if "LOCATOR_HUD_ENABLED" in src:
-    print("  -> screens/home.rs already patched.")
-    sys.exit(0)
+vantrix_qmenu_addon = """
+// ==============================================================================
+// Vantrix-HamPack950 Custom Field & Utility Menu (Author: Vantrix DN9ZH)
+// ==============================================================================
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 
-toggle_code = """use core::sync::atomic::{AtomicBool, Ordering};
-static LOCATOR_HUD_ENABLED: AtomicBool = AtomicBool::new(false);
+static VANTRIX_OPEN: AtomicBool = AtomicBool::new(false);
+static VANTRIX_DRAWN: AtomicBool = AtomicBool::new(false);
+static VANTRIX_SEL: AtomicU8 = AtomicU8::new(0);
+static VANTRIX_LAST_MS: AtomicU32 = AtomicU32::new(0);
+static VANTRIX_WATCH_MS: AtomicU32 = AtomicU32::new(0);
+static VANTRIX_WARNED: AtomicBool = AtomicBool::new(false);
 
-fn locator_hud_on() -> bool {
-    LOCATOR_HUD_ENABLED.load(Ordering::Relaxed)
+pub(crate) static LOCATOR_HUD_ON: AtomicBool = AtomicBool::new(false);
+pub(crate) static APRS_TARGET_ON: AtomicBool = AtomicBool::new(false);
+pub(crate) static FIELD_WATCH_ON: AtomicBool = AtomicBool::new(false);
+
+const V_BOX: (i32, i32, i32, i32) = (22, 92, 196, 128);
+const V_ROWS: usize = 4;
+const V_ROW_H: i32 = 22;
+const V_IDLE_MS: u32 = 8000;
+const V_WATCH_TIMEOUT_MS: u32 = 15 * 60 * 1000; // 15 min inactivity check-in
+
+pub(crate) fn vantrix_is_open() -> bool {
+    VANTRIX_OPEN.load(Ordering::Relaxed)
 }
 
-fn toggle_locator_hud(app: &mut App) {
-    let next = !locator_hud_on();
-    LOCATOR_HUD_ENABLED.store(next, Ordering::Relaxed);
-    app.place = PlaceCache::NONE;
-    app.show_toast(b"Locator & Bearing", if next { b"ON" } else { b"OFF" }, false);
+pub(crate) fn vantrix_touch(now: u32) {
+    VANTRIX_WATCH_MS.store(now, Ordering::Relaxed);
+    VANTRIX_WARNED.store(false, Ordering::Relaxed);
+}
+
+pub(crate) fn vantrix_open(app: &mut App) {
+    app.keys.kill(None);
+    if app.toast.is_some_and(|t| t.center) {
+        app.toast = None;
+        app.drawn.popup_gone = true;
+    }
+    VANTRIX_LAST_MS.store(app.now, Ordering::Relaxed);
+    VANTRIX_DRAWN.store(false, Ordering::Relaxed);
+    VANTRIX_OPEN.store(true, Ordering::Relaxed);
+    vantrix_touch(app.now);
+}
+
+pub(crate) fn vantrix_close(app: &mut App) {
+    if VANTRIX_OPEN.swap(false, Ordering::Relaxed) {
+        if VANTRIX_DRAWN.swap(false, Ordering::Relaxed) {
+            app.drawn.qmenu_gone = true;
+        }
+    }
+}
+
+fn vantrix_toggle_row(app: &mut App, row: u8) {
+    match row {
+        0 => {
+            let next = !ferrite_ui::logo::boot_logo_enabled();
+            ferrite_ui::logo::set_boot_logo_enabled(next);
+        }
+        1 => {
+            let next = !LOCATOR_HUD_ON.load(Ordering::Relaxed);
+            LOCATOR_HUD_ON.store(next, Ordering::Relaxed);
+            app.place = super::home::PlaceCache::NONE;
+        }
+        2 => {
+            let next = !APRS_TARGET_ON.load(Ordering::Relaxed);
+            APRS_TARGET_ON.store(next, Ordering::Relaxed);
+            if next {
+                LOCATOR_HUD_ON.store(true, Ordering::Relaxed);
+            }
+            app.place = super::home::PlaceCache::NONE;
+        }
+        3 => {
+            let next = !FIELD_WATCH_ON.load(Ordering::Relaxed);
+            FIELD_WATCH_ON.store(next, Ordering::Relaxed);
+            vantrix_touch(app.now);
+        }
+        _ => {}
+    }
+}
+
+pub(crate) fn vantrix_key_down(app: &mut App, key: Key) -> bool {
+    vantrix_touch(app.now);
+    if !vantrix_is_open() {
+        return false;
+    }
+    if key == Key::PTT {
+        vantrix_close(app);
+        return false;
+    }
+    VANTRIX_LAST_MS.store(app.now, Ordering::Relaxed);
+    app.keys.kill(Some(key));
+    let sel = VANTRIX_SEL.load(Ordering::Relaxed);
+    match key {
+        Key::Ptt(k) => {
+            app.ptt_block |= ptt_bit(k);
+        }
+        Key::Up => {
+            let next = if sel == 0 { (V_ROWS - 1) as u8 } else { sel - 1 };
+            VANTRIX_SEL.store(next, Ordering::Relaxed);
+            VANTRIX_DRAWN.store(false, Ordering::Relaxed);
+        }
+        Key::Down => {
+            let next = (sel + 1) % (V_ROWS as u8);
+            VANTRIX_SEL.store(next, Ordering::Relaxed);
+            VANTRIX_DRAWN.store(false, Ordering::Relaxed);
+        }
+        Key::Menu | Key::Right | Key::Left => {
+            vantrix_toggle_row(app, sel);
+            VANTRIX_DRAWN.store(false, Ordering::Relaxed);
+        }
+        _ => vantrix_close(app),
+    }
+    true
+}
+
+pub(crate) fn vantrix_knob(app: &mut App, d: i32) -> bool {
+    vantrix_touch(app.now);
+    if !vantrix_is_open() {
+        return false;
+    }
+    VANTRIX_LAST_MS.store(app.now, Ordering::Relaxed);
+    let sel = VANTRIX_SEL.load(Ordering::Relaxed) as i32;
+    let n = V_ROWS as i32;
+    let next = (sel + d).rem_euclid(n) as u8;
+    VANTRIX_SEL.store(next, Ordering::Relaxed);
+    VANTRIX_DRAWN.store(false, Ordering::Relaxed);
+    true
+}
+
+pub(crate) fn vantrix_tick(app: &mut App) {
+    if vantrix_is_open() {
+        let last = VANTRIX_LAST_MS.load(Ordering::Relaxed);
+        if app.now.wrapping_sub(last) >= V_IDLE_MS || app.dark() || app.locked() || !matches!(app.screen, Screen::Home) {
+            vantrix_close(app);
+        }
+    }
+    if FIELD_WATCH_ON.load(Ordering::Relaxed) {
+        let start = VANTRIX_WATCH_MS.load(Ordering::Relaxed);
+        if start == 0 {
+            VANTRIX_WATCH_MS.store(app.now, Ordering::Relaxed);
+        } else if app.now.wrapping_sub(start) >= V_WATCH_TIMEOUT_MS && !VANTRIX_WARNED.swap(true, Ordering::Relaxed) {
+            app.show_toast(b"Vantrix Watch", b"15m Check-In!", false);
+        }
+    }
+}
+
+fn vantrix_draw(app: &mut App, lcd: &mut impl Panel) {
+    if !vantrix_is_open() || VANTRIX_DRAWN.load(Ordering::Relaxed) {
+        return;
+    }
+    let (x, y, bw, bh) = V_BOX;
+    let sel = VANTRIX_SEL.load(Ordering::Relaxed) as usize;
+    let boot_rgb = ferrite_ui::logo::boot_logo_enabled();
+    let loc_on = LOCATOR_HUD_ON.load(Ordering::Relaxed);
+    let aprs_on = APRS_TARGET_ON.load(Ordering::Relaxed);
+    let watch_on = FIELD_WATCH_ON.load(Ordering::Relaxed);
+
+    let items: [(&[u8], &[u8], u16); V_ROWS] = [
+        (b"Bootscreen", if boot_rgb { b"RGB565" } else { b"Owner" }, if boot_rgb { GREEN } else { TEXT }),
+        (b"Locator HUD", if loc_on { b"ON" } else { b"OFF" }, if loc_on { GREEN } else { SUB }),
+        (b"APRS Target", if aprs_on { b"ON" } else { b"OFF" }, if aprs_on { GREEN } else { SUB }),
+        (b"Field Watch", if watch_on { b"15m" } else { b"OFF" }, if watch_on { GREEN } else { SUB }),
+    ];
+
+    canvas::banded_over(lcd, x, y, bw, bh, |b| {
+        b.fill_r(x, y, bw, bh, 4, BLUE);
+        b.fill_r(x + 1, y + 1, bw - 2, bh - 2, 3, TOAST);
+        // Header bar: "Vantrix"
+        b.fill(x + 2, y + 2, bw - 4, 22, BLUE);
+        w::field(b, x + 8, bw - 16, y + 2, y + 24, y + 17, b"Vantrix", const { &w::st(&UI_12B, TEXT, BLUE, Align::Left) });
+        w::field(b, x + 8, bw - 16, y + 2, y + 24, y + 17, b"DN9ZH", const { &w::st(&UI_12, TEXT, BLUE, Align::Right) });
+
+        for (i, (name, val, fg)) in items.iter().enumerate() {
+            let ry = y + 28 + (i as i32) * V_ROW_H;
+            let row_bg = if i == sel { LINE } else { TOAST };
+            if i == sel {
+                b.fill(x + 3, ry, bw - 6, V_ROW_H, row_bg);
+            }
+            let base = ry + 15;
+            w::field(b, x + 10, 112, ry, ry + V_ROW_H, base, name, &w::st(&UI_12, TEXT, row_bg, Align::Left));
+            w::field(b, x + bw - 64, 54, ry, ry + V_ROW_H, base, val, &w::st(&UI_12B, *fg, row_bg, Align::Right));
+        }
+    });
+    VANTRIX_DRAWN.store(true, Ordering::Relaxed);
 }
 """
+
+# Hook Vantrix menu into qmenu's lifecycle functions
+assert "pub(crate) fn expire(app: &mut App) {" in qsrc
+qsrc = qsrc.replace(
+    "pub(crate) fn expire(app: &mut App) {",
+    "pub(crate) fn expire(app: &mut App) {
+    vantrix_tick(app);",
+    1,
+)
+assert "pub(crate) fn key_down(app: &mut App, key: Key) -> bool {" in qsrc
+qsrc = qsrc.replace(
+    "pub(crate) fn key_down(app: &mut App, key: Key) -> bool {
+    let Some(q) = app.qmenu.as_mut() else { return false };",
+    "pub(crate) fn key_down(app: &mut App, key: Key) -> bool {
+    if vantrix_key_down(app, key) { return true; }
+    let Some(q) = app.qmenu.as_mut() else { return false };",
+    1,
+)
+assert "pub(crate) fn knob(app: &mut App, d: i32) -> bool {" in qsrc
+qsrc = qsrc.replace(
+    "pub(crate) fn knob(app: &mut App, d: i32) -> bool {
+    let Some(q) = app.qmenu.as_mut() else { return false };",
+    "pub(crate) fn knob(app: &mut App, d: i32) -> bool {
+    if vantrix_knob(app, d) { return true; }
+    let Some(q) = app.qmenu.as_mut() else { return false };",
+    1,
+)
+assert "pub(crate) fn draw(app: &mut App, lcd: &mut impl Panel) {" in qsrc
+qsrc = qsrc.replace(
+    "pub(crate) fn draw(app: &mut App, lcd: &mut impl Panel) {
+    let Some(mut q) = app.qmenu else { return };",
+    "pub(crate) fn draw(app: &mut App, lcd: &mut impl Panel) {
+    if vantrix_is_open() { vantrix_draw(app, lcd); return; }
+    let Some(mut q) = app.qmenu else { return };",
+    1,
+)
+assert "pub(crate) fn unseen(app: &mut App) {" in qsrc
+qsrc = qsrc.replace(
+    "pub(crate) fn unseen(app: &mut App) {",
+    "pub(crate) fn unseen(app: &mut App) {
+    VANTRIX_DRAWN.store(false, Ordering::Relaxed);",
+    1,
+)
+assert "pub(crate) fn frozen(app: &App) -> bool {
+    app.qmenu.is_some()
+}" in qsrc
+qsrc = qsrc.replace(
+    "pub(crate) fn frozen(app: &App) -> bool {
+    app.qmenu.is_some()
+}",
+    "pub(crate) fn frozen(app: &App) -> bool {
+    app.qmenu.is_some() || vantrix_is_open()
+}",
+    1,
+)
+assert "let (x, y, bw, bh) = BOX;" in qsrc
+qsrc = qsrc.replace(
+    "    let (x, y, bw, bh) = BOX;
+    if super::home::uncover(app, lcd, BOX) {",
+    "    let (x, y, bw, bh) = if app.qmenu.is_some() { BOX } else { V_BOX };
+    if super::home::uncover(app, lcd, (x, y, bw, bh)) {",
+    1,
+)
+
+# Insert addon before #[cfg(test)] or at end of file
+if "#[cfg(test)]" in qsrc:
+    qsrc = qsrc.replace("#[cfg(test)]", vantrix_qmenu_addon + "
+#[cfg(test)]", 1)
+else:
+    qsrc = qsrc + "
+" + vantrix_qmenu_addon
+
+qpath.write_text(qsrc, encoding="utf-8", newline="\n")
+print("  -> screens/qmenu.rs patched successfully (Vantrix Menu).")
+
+# --- 2. Patch crates/ferrite-app/src/screens/home.rs ---
+hmatches = [m for m in pathlib.Path("crates").rglob("home.rs") if "screens" in m.parts]
+if not hmatches:
+    print("  -> screens/home.rs not found, skipping.")
+    sys.exit(0)
+
+hpath = hmatches[0]
+hsrc = hpath.read_text(encoding="utf-8").replace("\r\n", "\n")
+
+# Make PlaceCache visible to qmenu.rs
+hsrc = hsrc.replace("struct PlaceCache {", "pub(crate) struct PlaceCache {", 1)
 
 old_place = """fn place_get(app: &App, s: u8, live: &LiveAll, store: &impl ChannelStore) -> Option<(u32, Option<(u32, u16)>)> {
     let sl = &app.slots[s as usize];
@@ -1140,38 +1411,55 @@ fn place_buf(p: Option<(u32, u16)>, units: u8) -> Buf<12> {
     b
 }"""
 
-new_place = toggle_code + """
+new_place = """fn vantrix_hud_on() -> bool {
+    super::qmenu::LOCATOR_HUD_ON.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+fn vantrix_aprs_target_on() -> bool {
+    super::qmenu::APRS_TARGET_ON.load(core::sync::atomic::Ordering::Relaxed)
+}
+
 fn place_get(app: &App, s: u8, live: &LiveAll, store: &impl ChannelStore) -> Option<(u32, Option<(u32, u16)>)> {
     let sl = &app.slots[s as usize];
     if s != app.active || live.slots[s as usize].scanning || card_kind(app, s) != 0 {
         return None;
     }
-    if !locator_hud_on() && !sl.on_channel() {
+    if !vantrix_hud_on() && !sl.on_channel() {
         return None;
     }
     let here = super::zones::here(store)?;
     let num = sl.ch.filter(|_| sl.on_channel()).map(|c| c.num).unwrap_or(u16::MAX);
-    let hud_flag: u8 = if locator_hud_on() { 1 } else { 0 };
+    let flags: u8 = (vantrix_hud_on() as u8) | ((vantrix_aprs_target_on() as u8) << 1);
+    let aprs_pos = if vantrix_aprs_target_on() {
+        app.heard.first().and_then(|h| h.pos)
+    } else {
+        None
+    };
+    let aprs_hash = aprs_pos.map(|p| (p.lat ^ p.lon) as u32).unwrap_or(0);
     let key = Mix::new()
         .h(&(here.lat / 10_000))
         .h(&(here.lon / 10_000))
         .h(&store.chan_version())
         .h(&num)
-        .h(&hud_flag)
+        .h(&flags)
+        .h(&aprs_hash)
         .get()
         | 1;
     let c = app.place;
     let p = if c.key == key {
         c.has.then_some((c.m, c.deg))
+    } else if let Some(apos) = aprs_pos {
+        let d = super::lists::dist_bearing(here, apos);
+        if d.0 > 0 { Some(d) } else { None }
     } else if num != u16::MAX {
         store.position(num).map(|p| super::lists::dist_bearing(here, p)).or_else(|| {
-            if locator_hud_on() {
+            if vantrix_hud_on() {
                 nearest_target(app, here)
             } else {
                 None
             }
         })
-    } else if locator_hud_on() {
+    } else if vantrix_hud_on() {
         nearest_target(app, here)
     } else {
         None
@@ -1213,7 +1501,7 @@ new_place_fn = """pub(crate) fn place(app: &mut App, s: u8, live: &LiveAll, stor
         app.place = PlaceCache { key, m, deg, has: p.is_some() };
     }
     let mut out = Buf::<12>::new();
-    if locator_hud_on() && got.is_some() {
+    if vantrix_hud_on() && got.is_some() {
         if let Some(here) = super::zones::here(store) {
             let g = super::lists::grid(here);
             out.push(&g);
@@ -1228,13 +1516,12 @@ new_place_fn = """pub(crate) fn place(app: &mut App, s: u8, live: &LiveAll, stor
 }"""
 
 old_digit = """            (Key::Digit(d), Long) => super::nav::hold_digit(app, d, store),"""
-new_digit = """            (Key::Digit(0), Long) => toggle_locator_hud(app),
+new_digit = """            (Key::Digit(0), Long) => super::qmenu::vantrix_open(app),
             (Key::Digit(d), Long) => super::nav::hold_digit(app, d, store),"""
 
-assert old_place in src and old_place_fn in src and old_digit in src, "Expected hooks not found in screens/home.rs"
-src = src.replace(old_place, new_place, 1).replace(old_place_fn, new_place_fn, 1).replace(old_digit, new_digit, 1)
-with open(path, "w", encoding="utf-8", newline="\n") as f:
-    f.write(src)
-print("  -> screens/home.rs patched successfully (Locator & Bearing HUD).")
-### END_PATCH_LOCATOR_PY ###
+assert old_place in hsrc and old_place_fn in hsrc and old_digit in hsrc, "Expected hooks not found in screens/home.rs"
+hsrc = hsrc.replace(old_place, new_place, 1).replace(old_place_fn, new_place_fn, 1).replace(old_digit, new_digit, 1)
+hpath.write_text(hsrc, encoding="utf-8", newline="\n")
+print("  -> screens/home.rs patched successfully (Vantrix Menu trigger & HUD).")
+### END_PATCH_VANTRIX_PY ###
 #>
