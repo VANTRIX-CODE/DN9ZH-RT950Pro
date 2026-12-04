@@ -204,7 +204,7 @@ step 4 "Preparing Ferrite Firmware Repository (Keep Existing or Fetch Revision)"
 # ==============================================================================
 if [[ "$UPDATE_FIRMWARE_REPO" == false && -d "$WORK_DIR/.git" ]]; then
     info "Keeping existing local repository in $WORK_DIR without downloading..."
-    git -C "$WORK_DIR" checkout -- crates/ferrite-ui/src/logo.rs crates/ferrite-ui/src/boot.rs
+    git -C "$WORK_DIR" checkout -- crates/ferrite-ui/src/logo.rs crates/ferrite-ui/src/boot.rs crates/ferrite-app/src/screens/home.rs
 elif [[ -d "$WORK_DIR/.git" ]]; then
     info "Updating existing Git repository in $WORK_DIR (preserving .venv and backups)..."
     git -C "$WORK_DIR" remote set-url origin "$REPO_URL"
@@ -262,6 +262,7 @@ mkdir -p "$BACKUP_ROOT" "$SESSION_BACKUP_DIR"
 # Archive original source files
 cp -v crates/ferrite-ui/src/logo.rs "$SESSION_BACKUP_DIR/logo.rs.orig"
 cp -v crates/ferrite-ui/src/boot.rs "$SESSION_BACKUP_DIR/boot.rs.orig"
+[[ -f crates/ferrite-app/src/screens/home.rs ]] && cp -v crates/ferrite-app/src/screens/home.rs "$SESSION_BACKUP_DIR/home.rs.orig"
 
 # Helper to choose sudo automatically if current session does not yet have dialout active
 set_serial_runner() {
@@ -865,6 +866,153 @@ assert old_frame in src and old_paint in src, "Expected hooks not found in boot.
 src = src.replace(old_frame, new_frame, 1).replace(old_paint, new_paint, 1)
 open(path, "w").write(src)
 print("  -> boot.rs patched successfully.")
+EOF
+
+info "Patching crates/ferrite-app/src/screens/home.rs (Toggleable Locator & Bearing HUD)..."
+.venv/bin/python - << 'EOF'
+import pathlib, sys
+
+matches = [m for m in pathlib.Path("crates").rglob("home.rs") if "screens" in m.parts]
+if not matches:
+    print("  -> screens/home.rs not found, skipping Locator HUD.")
+    sys.exit(0)
+
+path = matches[0]
+src = path.read_text(encoding="utf-8").replace("\r\n", "\n")
+
+if "LOCATOR_HUD_ENABLED" in src:
+    print("  -> screens/home.rs already patched.")
+    sys.exit(0)
+
+toggle_code = """use core::sync::atomic::{AtomicBool, Ordering};
+static LOCATOR_HUD_ENABLED: AtomicBool = AtomicBool::new(false);
+
+fn locator_hud_on() -> bool {
+    LOCATOR_HUD_ENABLED.load(Ordering::Relaxed)
+}
+
+fn toggle_locator_hud(app: &mut App) {
+    let next = !locator_hud_on();
+    LOCATOR_HUD_ENABLED.store(next, Ordering::Relaxed);
+    app.place = PlaceCache::NONE;
+    app.show_toast(b"Locator & Bearing", if next { b"ON" } else { b"OFF" }, false);
+}
+"""
+
+old_place = """fn place_get(app: &App, s: u8, live: &LiveAll, store: &impl ChannelStore) -> Option<(u32, Option<(u32, u16)>)> {
+    let sl = &app.slots[s as usize];
+    let num = sl.ch.filter(|_| s == app.active && sl.on_channel() && !live.slots[s as usize].scanning && card_kind(app, s) == 0)?.num;
+    let here = super::zones::here(store)?;
+    let key = Mix::new().h(&(here.lat / 10_000)).h(&(here.lon / 10_000)).h(&store.chan_version()).h(&num).get() | 1;
+    let c = app.place;
+    let p = if c.key == key { c.has.then_some((c.m, c.deg)) } else { store.position(num).map(|p| super::lists::dist_bearing(here, p)) };
+    Some((key, p))
+}
+
+fn place_buf(p: Option<(u32, u16)>, units: u8) -> Buf<12> {
+    let mut b = Buf::new();
+    if let Some((m, deg)) = p {
+        super::lists::place_text(m, deg, units, &mut b);
+    }
+    b
+}"""
+
+new_place = toggle_code + """
+fn place_get(app: &App, s: u8, live: &LiveAll, store: &impl ChannelStore) -> Option<(u32, Option<(u32, u16)>)> {
+    let sl = &app.slots[s as usize];
+    if s != app.active || live.slots[s as usize].scanning || card_kind(app, s) != 0 {
+        return None;
+    }
+    if !locator_hud_on() && !sl.on_channel() {
+        return None;
+    }
+    let here = super::zones::here(store)?;
+    let num = sl.ch.filter(|_| sl.on_channel()).map(|c| c.num).unwrap_or(u16::MAX);
+    let hud_flag: u8 = if locator_hud_on() { 1 } else { 0 };
+    let key = Mix::new()
+        .h(&(here.lat / 10_000))
+        .h(&(here.lon / 10_000))
+        .h(&store.chan_version())
+        .h(&num)
+        .h(&hud_flag)
+        .get()
+        | 1;
+    let c = app.place;
+    let p = if c.key == key {
+        c.has.then_some((c.m, c.deg))
+    } else if num != u16::MAX {
+        store.position(num).map(|p| super::lists::dist_bearing(here, p)).or_else(|| {
+            if locator_hud_on() {
+                nearest_target(app, here)
+            } else {
+                None
+            }
+        })
+    } else if locator_hud_on() {
+        nearest_target(app, here)
+    } else {
+        None
+    };
+    Some((key, p))
+}
+
+fn nearest_target(app: &App, here: crate::data::Pos) -> Option<(u32, u16)> {
+    if app.set.fixed_on && (app.set.fixed.lat != 0 || app.set.fixed.lon != 0) {
+        let d = super::lists::dist_bearing(here, app.set.fixed);
+        if d.0 > 0 {
+            return Some(d);
+        }
+    }
+    None
+}
+
+fn place_buf(p: Option<(u32, u16)>, units: u8) -> Buf<12> {
+    let mut b = Buf::new();
+    if let Some((m, deg)) = p {
+        super::lists::place_text(m, deg, units, &mut b);
+    }
+    b
+}"""
+
+old_place_fn = """pub(crate) fn place(app: &mut App, s: u8, live: &LiveAll, store: &impl ChannelStore) -> Buf<12> {
+    let got = place_get(app, s, live, store);
+    if let Some((key, p)) = got {
+        let (m, deg) = p.unwrap_or((0, 0));
+        app.place = PlaceCache { key, m, deg, has: p.is_some() };
+    }
+    place_buf(got.and_then(|g| g.1), app.set.units)
+}"""
+
+new_place_fn = """pub(crate) fn place(app: &mut App, s: u8, live: &LiveAll, store: &impl ChannelStore) -> Buf<12> {
+    let got = place_get(app, s, live, store);
+    if let Some((key, p)) = got {
+        let (m, deg) = p.unwrap_or((0, 0));
+        app.place = PlaceCache { key, m, deg, has: p.is_some() };
+    }
+    let mut out = Buf::<12>::new();
+    if locator_hud_on() && got.is_some() {
+        if let Some(here) = super::zones::here(store) {
+            let g = super::lists::grid(here);
+            out.push(&g);
+            if let Some((_, deg)) = got.and_then(|x| x.1) {
+                out.push(b" ");
+                out.push(super::lists::compass_name(deg).as_bytes());
+            }
+            return out;
+        }
+    }
+    place_buf(got.and_then(|g| g.1), app.set.units)
+}"""
+
+old_digit = """            (Key::Digit(d), Long) => super::nav::hold_digit(app, d, store),"""
+new_digit = """            (Key::Digit(0), Long) => toggle_locator_hud(app),
+            (Key::Digit(d), Long) => super::nav::hold_digit(app, d, store),"""
+
+assert old_place in src and old_place_fn in src and old_digit in src, "Expected hooks not found in screens/home.rs"
+src = src.replace(old_place, new_place, 1).replace(old_place_fn, new_place_fn, 1).replace(old_digit, new_digit, 1)
+with open(path, "w", encoding="utf-8", newline="\n") as f:
+    f.write(src)
+print("  -> screens/home.rs patched successfully (Locator & Bearing HUD).")
 EOF
 
 info "Compiling Rust firmware and packaging target/ferrite-tx.ffw..."
