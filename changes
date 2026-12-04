@@ -1,0 +1,6 @@
+04.12.2026
++ feat: add toggleable Maidenhead locator & target bearing HUD
+
+- Patch crates/ferrite-app/src/screens/home.rs in Windows (.ps1) and Linux (.sh) setup scripts
+- Toggle live 6-character Maidenhead grid square & compass bearing on the home screen via long-press '0'
+- Restore and back up home.rs cleanly across rebuilds
