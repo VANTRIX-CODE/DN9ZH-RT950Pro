@@ -1923,8 +1923,7 @@ new_place_fn = """pub(crate) fn place(app: &mut App, s: u8, live: &LiveAll, stor
     if show_loc {
         if let Some(here) = super::zones::here(store) {
             let g = super::lists::grid(here);
-            let gb = g.as_bytes();
-            let loc_slice = &gb[..gb.len().min(4)];
+            let loc_slice = &g[..g.len().min(4)];
             if !out.is_empty() {
                 out.push(b" ");
             }
@@ -1952,7 +1951,7 @@ new_draw_card = """fn draw_card(app: &mut App, lcd: &mut canvas::Band, cx: &Cx<i
             } else {
                 let _ = uwrite!(sm_buf, "S{} {}dBm", s_unit, lv.rssi);
             }
-            let sy = card_top(s) + 2;
+            let sy = CARD_TOP + (s as i32) * 80 + 2;
             w::field(lcd, 12, 110, sy, sy + 14, sy + 11, sm_buf.as_bytes(), &w::st(&UI_12B, AMBER, BG, Align::Left));
         }
     }"""
